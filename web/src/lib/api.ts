@@ -118,9 +118,14 @@ export interface ClientKey {
   id: string; name: string; isActive: boolean; dateCreated: string; dsn: { public: string; minidump: string };
   rateLimit: { count: number; window: number } | null;
 }
-export interface AlertCondition { type: string; count?: number; window_minutes?: number; threshold?: number; min_sessions?: number }
+export interface AlertCondition { type: string; count?: number; window_minutes?: number; threshold?: number; min_sessions?: number; percent?: number }
+export interface AlertMatch { key?: string; attribute?: string; match: string; value?: string }
+export interface AlertFilters {
+  environment?: string[]; level?: string[]; priority?: string[]; age?: { older_than_minutes?: number; newer_than_minutes?: number };
+  min_events?: number; assigned?: string; latest_release?: boolean; tags?: AlertMatch[]; attributes?: AlertMatch[];
+}
 export interface AlertRule {
-  id: string; name: string; conditions: AlertCondition[]; filters: { environment?: string[] } | null;
+  id: string; name: string; conditions: AlertCondition[]; filters: AlertFilters | null;
   actions: { type: string; webhook_url?: string }[]; frequency_minutes: number; lastFired: string | null; dateCreated?: string;
 }
 export interface DebugFile {

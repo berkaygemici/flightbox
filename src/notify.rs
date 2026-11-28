@@ -348,16 +348,16 @@ pub fn pagerduty(a: &Alert, routing_key: &str, severity: &str) -> Value {
         s => s,
     };
     let project = ev.or(metric).and_then(|e| e.get("project")).and_then(Value::as_str);
+    // One incident per issue, and per metric alert state (its trigger and its resolve share it).
     let dedup = match (ev.and_then(|e| e.get("short_id")).and_then(Value::as_str), metric) {
         (Some(s), _) => s.to_string(),
-        (None, Some(m)) => format!(
-            "flightbox-metric-{}-{}-{}",
-            a.rule_id,
-            m.get("release").and_then(Value::as_str).unwrap_or(""),
-            m.get("environment").and_then(Value::as_str).unwrap_or("")
-        ),
+        (None, Some(_)) => format!("flightbox-metric-{}-{}", a.rule_id, a.key.replace('\u{1f}', "/")),
         _ => format!("flightbox-rule-{}-{}", a.rule_id, a.issue_id),
     };
+    // A metric alert that recovered resolves its incident (Events API v2 `resolve`).
+    if metric.and_then(|m| m.get("status")).and_then(Value::as_str) == Some("resolved") {
+        return json!({"routing_key": routing_key, "event_action": "resolve", "dedup_key": dedup});
+    }
     let mut details: Map<String, Value> = a.fields.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
     details.insert("rule".into(), Value::String(a.rule_name.clone()));
     details.insert("reason".into(), Value::String(a.reason.clone()));

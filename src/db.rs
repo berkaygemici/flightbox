@@ -418,6 +418,18 @@ CREATE TABLE saved_view_stars (
 ALTER TABLE events ADD COLUMN primary_hash TEXT;
 CREATE INDEX events_by_issue_hash ON events (issue_id, primary_hash);
 "#,
+    // v8: metric alert state, so a metric alert fires once when it crosses its threshold and
+    // once more when it recovers (Sentry's incident status: critical, then resolved).
+    r#"
+CREATE TABLE alert_metric_state (
+    rule_id INTEGER NOT NULL REFERENCES alert_rules(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    firing INTEGER NOT NULL,
+    value REAL,
+    changed_at INTEGER NOT NULL,
+    PRIMARY KEY (rule_id, key)
+) WITHOUT ROWID;
+"#,
 ];
 
 #[derive(Clone)]

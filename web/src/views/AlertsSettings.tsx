@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, ChevronRight, Pencil, Plus, Send, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { type FormEvent, type ReactNode, useState } from 'react';
-import { api, type AlertCondition, type AlertRule } from '../lib/api';
+import { api, type AlertCondition, type AlertFilters, type AlertMatch, type AlertRule } from '../lib/api';
 import { ago } from '../lib/format';
 import { useProject } from '../lib/project';
 import { useMe } from '../lib/session';
@@ -131,9 +131,21 @@ function describe(c: AlertCondition): string {
     case 'fatal':
       return 'Crash';
     case 'frequency':
-      return `${c.count}+ events in ${c.window_minutes} min`;
+      return `> ${c.count} events in ${c.window_minutes} min`;
+    case 'escalating':
+      return 'Escalating';
+    case 'users':
+      return `> ${c.count} players in ${c.window_minutes} min`;
+    case 'percent_sessions':
+      return `> ${c.percent}% of sessions in ${c.window_minutes} min`;
     case 'crash_free_drop':
-      return `Crash-free below ${c.threshold}%`;
+      return `Crash-free sessions below ${c.threshold}%`;
+    case 'crash_free_users_drop':
+      return `Crash-free players below ${c.threshold}%`;
+    case 'error_count':
+      return `> ${c.count} errors in ${c.window_minutes} min`;
+    case 'user_count':
+      return `> ${c.count} players with errors in ${c.window_minutes} min`;
     default:
       return c.type;
   }
@@ -362,6 +374,7 @@ function Deliveries({ ruleId }: { ruleId: string }) {
 
 function RuleForm({ rule, onDone }: { rule: AlertRule | null; onDone: () => void }) {
   const { api: p } = useProject();
+  const me = useMe();
   const cond = (t: string) => rule?.conditions.find((c) => c.type === t);
   const [form, setForm] = useState({
     name: rule?.name ?? 'Crashes and regressions',
@@ -373,9 +386,33 @@ function RuleForm({ rule, onDone }: { rule: AlertRule | null; onDone: () => void
     freqWindow: cond('frequency')?.window_minutes ?? 60,
     health: !!cond('crash_free_drop'),
     threshold: cond('crash_free_drop')?.threshold ?? 99.5,
+    escalating: !!cond('escalating'),
+    users: !!cond('users'),
+    usersCount: cond('users')?.count ?? 10,
+    usersWindow: cond('users')?.window_minutes ?? 60,
+    pct: !!cond('percent_sessions'),
+    pctValue: cond('percent_sessions')?.percent ?? 1,
+    pctWindow: cond('percent_sessions')?.window_minutes ?? 60,
+    healthUsers: !!cond('crash_free_users_drop'),
+    usersThreshold: cond('crash_free_users_drop')?.threshold ?? 99,
+    errCount: !!cond('error_count'),
+    errCountN: cond('error_count')?.count ?? 500,
+    errCountWindow: cond('error_count')?.window_minutes ?? 60,
+    userCount: !!cond('user_count'),
+    userCountN: cond('user_count')?.count ?? 50,
+    userCountWindow: cond('user_count')?.window_minutes ?? 60,
     envs: rule?.filters?.environment?.join(', ') ?? '',
+    levels: rule?.filters?.level ?? [],
+    priority: rule?.filters?.priority ?? [],
+    age: rule?.filters?.age?.newer_than_minutes ? 'newer' : rule?.filters?.age?.older_than_minutes ? 'older' : '',
+    ageHours: Math.round((rule?.filters?.age?.newer_than_minutes ?? rule?.filters?.age?.older_than_minutes ?? 1440) / 60),
+    minEvents: rule?.filters?.min_events ?? 0,
+    assigned: rule?.filters?.assigned ?? '',
+    latestRelease: !!rule?.filters?.latest_release,
     interval: (rule as (AlertRule & { frequency_minutes?: number }) | null)?.frequency_minutes ?? 30,
   });
+  const [tags, setTags] = useState<AlertMatch[]>(() => rule?.filters?.tags ?? []);
+  const [attrs, setAttrs] = useState<AlertMatch[]>(() => rule?.filters?.attributes ?? []);
   const [actions, setActions] = useState<Action[]>(() => (rule?.actions as Action[] | undefined)?.map((a) => ({ ...a })) ?? [{ type: 'email', to: '' }]);
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
@@ -387,12 +424,29 @@ function RuleForm({ rule, onDone }: { rule: AlertRule | null; onDone: () => void
     if (form.regression) conditions.push({ type: 'regression' });
     if (form.fatal) conditions.push({ type: 'fatal' });
     if (form.freq) conditions.push({ type: 'frequency', count: Number(form.freqCount), window_minutes: Number(form.freqWindow) });
+    if (form.escalating) conditions.push({ type: 'escalating' });
+    if (form.users) conditions.push({ type: 'users', count: Number(form.usersCount), window_minutes: Number(form.usersWindow) });
+    if (form.pct) conditions.push({ type: 'percent_sessions', percent: Number(form.pctValue), window_minutes: Number(form.pctWindow) });
     if (form.health) conditions.push({ type: 'crash_free_drop', threshold: Number(form.threshold), window_minutes: 60, min_sessions: 20 });
+    if (form.healthUsers) conditions.push({ type: 'crash_free_users_drop', threshold: Number(form.usersThreshold), window_minutes: 1440, min_sessions: 20 });
+    if (form.errCount) conditions.push({ type: 'error_count', count: Number(form.errCountN), window_minutes: Number(form.errCountWindow) });
+    if (form.userCount) conditions.push({ type: 'user_count', count: Number(form.userCountN), window_minutes: Number(form.userCountWindow) });
     const envs = form.envs.split(',').map((s) => s.trim()).filter(Boolean);
+    const filters: AlertFilters = {};
+    if (envs.length) filters.environment = envs;
+    if (form.levels.length) filters.level = form.levels;
+    if (form.priority.length) filters.priority = form.priority;
+    if (form.age) filters.age = { [form.age === 'newer' ? 'newer_than_minutes' : 'older_than_minutes']: Math.max(1, Number(form.ageHours)) * 60 };
+    if (Number(form.minEvents) > 0) filters.min_events = Number(form.minEvents);
+    if (form.assigned) filters.assigned = form.assigned;
+    if (form.latestRelease) filters.latest_release = true;
+    const rows = (l: AlertMatch[], k: 'key' | 'attribute') => l.filter((m) => (m[k] ?? '').trim() && (['is', 'ns'].includes(m.match) || (m.value ?? '') !== ''));
+    if (rows(tags, 'key').length) filters.tags = rows(tags, 'key');
+    if (rows(attrs, 'attribute').length) filters.attributes = rows(attrs, 'attribute');
     return {
       name: form.name,
       conditions,
-      filters: envs.length ? { environment: envs } : {},
+      filters,
       actions,
       frequency_minutes: Number(form.interval),
       enabled: (rule as (AlertRule & { enabled?: boolean }) | null)?.enabled ?? true,
@@ -433,11 +487,90 @@ function RuleForm({ rule, onDone }: { rule: AlertRule | null; onDone: () => void
             More than <input className="input num-in" type="number" min={1} value={form.freqCount} onChange={(e) => set({ freqCount: Number(e.target.value) })} /> events in{' '}
             <input className="input num-in" type="number" min={1} value={form.freqWindow} onChange={(e) => set({ freqWindow: Number(e.target.value) })} /> minutes
           </Cond>
-          <Cond checked={form.health} onChange={(v) => set({ health: v })}>
-            Crash-free sessions drop below <input className="input num-in" type="number" step="0.1" value={form.threshold} onChange={(e) => set({ threshold: Number(e.target.value) })} /> %
+          <Cond checked={form.escalating} onChange={(v) => set({ escalating: v })}>An ignored issue escalates</Cond>
+          <Cond checked={form.users} onChange={(v) => set({ users: v })}>
+            An issue hits more than <input className="input num-in" type="number" min={1} value={form.usersCount} onChange={(e) => set({ usersCount: Number(e.target.value) })} /> players in{' '}
+            <input className="input num-in" type="number" min={1} value={form.usersWindow} onChange={(e) => set({ usersWindow: Number(e.target.value) })} /> minutes
+          </Cond>
+          <Cond checked={form.pct} onChange={(v) => set({ pct: v })}>
+            An issue affects more than <input className="input num-in" type="number" step="0.1" min={0.1} value={form.pctValue} onChange={(e) => set({ pctValue: Number(e.target.value) })} /> % of sessions in{' '}
+            <input className="input num-in" type="number" min={1} max={60} value={form.pctWindow} onChange={(e) => set({ pctWindow: Number(e.target.value) })} /> minutes
           </Cond>
         </div>
       </div>
+      <div className="field">
+        <span className="field-l">
+          Or when the project’s health crosses a line <span className="faint">· these also tell you when it recovers</span>
+        </span>
+        <div className="conds">
+          <Cond checked={form.health} onChange={(v) => set({ health: v })}>
+            Crash-free sessions drop below <input className="input num-in" type="number" step="0.1" value={form.threshold} onChange={(e) => set({ threshold: Number(e.target.value) })} /> % in an hour
+          </Cond>
+          <Cond checked={form.healthUsers} onChange={(v) => set({ healthUsers: v })}>
+            Crash-free players drop below <input className="input num-in" type="number" step="0.1" value={form.usersThreshold} onChange={(e) => set({ usersThreshold: Number(e.target.value) })} /> % in a day
+          </Cond>
+          <Cond checked={form.errCount} onChange={(v) => set({ errCount: v })}>
+            More than <input className="input num-in" type="number" min={1} value={form.errCountN} onChange={(e) => set({ errCountN: Number(e.target.value) })} /> errors in{' '}
+            <input className="input num-in" type="number" min={1} value={form.errCountWindow} onChange={(e) => set({ errCountWindow: Number(e.target.value) })} /> minutes, all issues
+          </Cond>
+          <Cond checked={form.userCount} onChange={(v) => set({ userCount: v })}>
+            More than <input className="input num-in" type="number" min={1} value={form.userCountN} onChange={(e) => set({ userCountN: Number(e.target.value) })} /> players hit an error in{' '}
+            <input className="input num-in" type="number" min={1} value={form.userCountWindow} onChange={(e) => set({ userCountWindow: Number(e.target.value) })} /> minutes
+          </Cond>
+        </div>
+      </div>
+
+      <details className="field only-if" open={!!(form.levels.length || form.priority.length || form.age || form.minEvents || form.assigned || form.latestRelease || tags.length || attrs.length)}>
+        <summary className="field-l">Only if <span className="faint">· every filter must hold</span></summary>
+        <div className="only-grid">
+          <div className="only-row">
+            <span>Level</span>
+            <Chips options={['fatal', 'error', 'warning', 'info']} value={form.levels} onChange={(v) => set({ levels: v })} />
+          </div>
+          <div className="only-row">
+            <span>Priority</span>
+            <Chips options={['high', 'medium', 'low']} value={form.priority} onChange={(v) => set({ priority: v })} />
+          </div>
+          <div className="only-row">
+            <span>Issue age</span>
+            <span className="suffix">
+              <select className="input" value={form.age} onChange={(e) => set({ age: e.target.value })}>
+                <option value="">any</option>
+                <option value="newer">newer than</option>
+                <option value="older">older than</option>
+              </select>
+              {form.age && (
+                <>
+                  <input className="input num-in" type="number" min={1} value={form.ageHours} onChange={(e) => set({ ageHours: Number(e.target.value) })} /> hours
+                </>
+              )}
+            </span>
+          </div>
+          <div className="only-row">
+            <span>Seen at least</span>
+            <span className="suffix">
+              <input className="input num-in" type="number" min={0} value={form.minEvents} onChange={(e) => set({ minEvents: Number(e.target.value) })} /> times
+            </span>
+          </div>
+          <div className="only-row">
+            <span>Assigned</span>
+            <select className="input" value={form.assigned} onChange={(e) => set({ assigned: e.target.value })}>
+              <option value="">any</option>
+              <option value="unassigned">to nobody</option>
+              <option value="anyone">to someone</option>
+              <option value={`user:${me.user.id}`}>to me</option>
+            </select>
+          </div>
+          <label className="only-row">
+            <span>Release</span>
+            <span className="suffix">
+              <input type="checkbox" checked={form.latestRelease} onChange={(e) => set({ latestRelease: e.target.checked })} /> only the latest release
+            </span>
+          </label>
+        </div>
+        <MatchRows label="Tags" field="key" rows={tags} onChange={setTags} placeholder="os.name" />
+        <MatchRows label="Event attributes" field="attribute" rows={attrs} onChange={setAttrs} options={ATTRIBUTES} />
+      </details>
 
       <div className="field">
         <span className="field-l">Send to</span>
@@ -525,6 +658,63 @@ function RuleForm({ rule, onDone }: { rule: AlertRule | null; onDone: () => void
         </button>
       </div>
     </motion.form>
+  );
+}
+
+const ATTRIBUTES = ['exception.type', 'exception.value', 'message', 'stacktrace.module', 'stacktrace.filename', 'stacktrace.abs_path', 'stacktrace.package', 'error.unhandled', 'error.handled', 'platform', 'environment', 'sdk.name', 'user.id', 'type'];
+const MATCHES: [string, string][] = [
+  ['eq', 'equals'], ['ne', 'does not equal'], ['co', 'contains'], ['nc', 'does not contain'], ['sw', 'starts with'], ['nsw', 'does not start with'],
+  ['ew', 'ends with'], ['new', 'does not end with'], ['in', 'is one of'], ['nin', 'is none of'], ['is', 'is set'], ['ns', 'is not set'],
+];
+
+function Chips({ options, value, onChange }: { options: string[]; value: string[]; onChange: (v: string[]) => void }) {
+  return (
+    <span className="chips">
+      {options.map((o) => (
+        <button type="button" key={o} className={`chip-t ${value.includes(o) ? 'on' : ''}`} onClick={() => onChange(value.includes(o) ? value.filter((x) => x !== o) : [...value, o])}>
+          {o}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+/** Sentry's tag / event attribute filters: name, match type, value. */
+function MatchRows({ label, field, rows, onChange, placeholder, options }: { label: string; field: 'key' | 'attribute'; rows: AlertMatch[]; onChange: (r: AlertMatch[]) => void; placeholder?: string; options?: string[] }) {
+  const upd = (i: number, patch: Partial<AlertMatch>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <div className="field">
+      <span className="field-l">{label}</span>
+      {rows.map((r, i) => (
+        <div key={i} className="match-row">
+          {options ? (
+            <select className="input mono" value={r[field] ?? options[0]} onChange={(e) => upd(i, { [field]: e.target.value })}>
+              {options.map((o) => (
+                <option key={o}>{o}</option>
+              ))}
+            </select>
+          ) : (
+            <input className="input mono" placeholder={placeholder} value={r[field] ?? ''} onChange={(e) => upd(i, { [field]: e.target.value })} />
+          )}
+          <select className="input" value={r.match} onChange={(e) => upd(i, { match: e.target.value })}>
+            {MATCHES.map(([k, l]) => (
+              <option key={k} value={k}>
+                {l}
+              </option>
+            ))}
+          </select>
+          {!['is', 'ns'].includes(r.match) ? <input className="input mono" placeholder="value" value={r.value ?? ''} onChange={(e) => upd(i, { value: e.target.value })} /> : <span />}
+          <button type="button" className="btn sm icon ghost" aria-label="Remove" onClick={() => onChange(rows.filter((_, j) => j !== i))}>
+            <X size={13} />
+          </button>
+        </div>
+      ))}
+      <div>
+        <button type="button" className="btn xs" onClick={() => onChange([...rows, { [field]: options ? options[0] : '', match: options ? 'co' : 'eq', value: '' }])}>
+          <Plus size={12} /> {field === 'key' ? 'Tag' : 'Attribute'}
+        </button>
+      </div>
+    </div>
   );
 }
 

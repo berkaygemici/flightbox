@@ -5,17 +5,48 @@ An alert rule says **when** to tell someone and **where** to send it. Rules live
 
 ## When
 
-Any one of a rule's conditions fires it:
+Any one of a rule's conditions fires it. Issue conditions, as Sentry's issue alerts have them:
 
 | Condition | Fires when |
 |---|---|
 | `fatal` | the game crashes: a native crash, or any event with level `fatal` |
 | `new_issue` | an issue is seen for the first time |
 | `regression` | a resolved issue comes back, or an ignored one escalates |
-| `frequency` | an issue gets `count` events within `window_minutes` |
-| `crash_free_drop` | crash-free sessions of a release fall below `threshold` % (at least `min_sessions` in `window_minutes`) |
+| `escalating` | an ignored issue passes the condition it was ignored until |
+| `frequency` | an issue gets more than `count` events within `window_minutes` |
+| `users` | an issue hits more than `count` players within `window_minutes` |
+| `percent_sessions` | an issue's events are more than `percent` % of the sessions within `window_minutes` (≤ 60; needs 50 sessions in the last hour, as Sentry) |
 
-Filters narrow it down (`"filters": {"environment": ["demo", "production"], "level": ["fatal"]}`).
+Metric conditions look at the whole project. They alert once when the value crosses the line
+and once more when it recovers ("Resolved: …"; PagerDuty incidents are resolved too), checked
+on new data and every minute:
+
+| Condition | Fires when |
+|---|---|
+| `crash_free_drop` | crash-free sessions of a release fall below `threshold` % (at least `min_sessions` in `window_minutes`) |
+| `crash_free_users_drop` | crash-free players of a release fall below `threshold` % |
+| `error_count` | the project gets more than `count` errors within `window_minutes` |
+| `user_count` | more than `count` players hit an error within `window_minutes` |
+
+Filters narrow issue alerts down; every one must hold:
+
+```json
+"filters": {
+  "environment": ["demo", "production"], "level": ["fatal", "error"], "priority": ["high"],
+  "age": {"newer_than_minutes": 1440}, "min_events": 10, "assigned": "unassigned",
+  "latest_release": true,
+  "tags": [{"key": "os.name", "match": "eq", "value": "Windows"}],
+  "attributes": [{"attribute": "stacktrace.module", "match": "sw", "value": "Inventory"}]
+}
+```
+
+`assigned` is `unassigned`, `anyone` or `user:<id>`. Tag and attribute matches use Sentry's match
+types (`eq`, `ne`, `co`, `nc`, `sw`, `nsw`, `ew`, `new`, `in`, `nin`, `is`, `ns`) and ignore
+case. Attributes: `exception.type`, `exception.value`, `message`, `stacktrace.module`,
+`stacktrace.filename`, `stacktrace.abs_path`, `stacktrace.package`, `error.handled`,
+`error.unhandled`, `platform`, `environment`, `sdk.name`, `user.id`, `type`. Metric conditions
+take `environment` and `level` only.
+
 A rule sends **one message per event**, naming every condition that matched ("Crash · New issue"),
 and fires at most once per issue and condition every `frequency_minutes` (default 30).
 

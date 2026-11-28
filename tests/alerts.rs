@@ -57,7 +57,7 @@ async fn issue_alerts_reach_discord_and_are_throttled() {
     let (s, rule) = t
         .api("POST", RULES, Some(json!({
             "name": "Playtest errors",
-            "conditions": [{"type": "new_issue"}, {"type": "frequency", "count": 2, "window_minutes": 60}],
+            "conditions": [{"type": "new_issue"}, {"type": "frequency", "count": 1, "window_minutes": 60}],
             "filters": {"environment": ["playtest"]},
             "actions": [{"type": "discord", "webhook_url": hook}],
             "frequency_minutes": 30
@@ -73,7 +73,7 @@ async fn issue_alerts_reach_discord_and_are_throttled() {
     assert_eq!(fields, vec!["Count=1", "Users=1", "Environment=playtest", "Release=crashlab@1.0.0"]);
     assert!(msg["embeds"][0]["url"].as_str().unwrap().starts_with("http://flightbox.test/"));
 
-    // Second event: the frequency condition (2 in 60 min) fires once.
+    // Second event: the frequency condition (more than 1 in 60 min) fires once.
     t.send_envelope(fresh("exception", Some("a0000000000000000000000000000001"))).await;
     t.drain().await;
     assert_eq!(inbox.lock().unwrap().len(), 2);

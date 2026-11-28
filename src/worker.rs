@@ -145,13 +145,21 @@ async fn run_job(app: &Arc<App>, job: &Job) -> anyhow::Result<()> {
     }
 }
 
-/// The worker loop. Also schedules the hourly retention cleanup.
+/// The worker loop. Also schedules the hourly retention cleanup and checks metric alerts every
+/// minute.
 pub async fn run(app: Arc<App>) {
     let mut last_cleanup = 0i64;
+    let mut last_metrics = 0i64;
     loop {
         if now_s() - last_cleanup > 3600 {
             last_cleanup = now_s();
             let _ = enqueue(&app, "cleanup", None, json!({}), None).await;
+        }
+        if now_s() - last_metrics >= 60 {
+            last_metrics = now_s();
+            if let Err(e) = crate::alerts::check_metrics(&app).await {
+                tracing::warn!("metric alerts: {e:#}");
+            }
         }
         match run_once(&app).await {
             Ok(true) => continue,
