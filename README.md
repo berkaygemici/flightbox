@@ -1,8 +1,17 @@
-# flightbox
+<p align="center"><img src="docs/logo.svg" width="72" alt=""></p>
+<h1 align="center">flightbox</h1>
+<p align="center">
+  Self-hosted crash reporting for Unity games.<br>
+  Works with the stock Sentry SDK, sees native crashes, gives C# stack traces with line numbers,<br>
+  and runs as one small binary.
+</p>
+
+<p align="center"><img src="docs/screenshots/issues.jpg" alt="The issue list: errors and crashes with trends, events and players"></p>
 
 A small, self-hosted crash and error collector for Unity games. It accepts the stock Sentry SDKs
 (Sentry Unity, `sentry-cli`) as they are, resolves native crashes (minidumps) and Mono C# stack
-traces down to file and line, and is designed to run on a single small machine.
+traces down to file and line, and is designed to run on a single small machine. Point the game's
+DSN at it and nothing else changes.
 
 Not affiliated with or endorsed by Sentry. It speaks Sentry's open SDK protocol.
 
@@ -45,6 +54,19 @@ container: the engine Sentry itself uses, so a crash shows the same stack it wou
   keys and card numbers are scrubbed before storage; minidumps expire earlier than events.
 - **API** – Sentry-shaped JSON under `/api/0/` for everything above (issues search, events,
   tags, attachments, feedback, releases, keys, members, tokens, alert rules).
+
+## A look around
+
+| | |
+|---|---|
+| ![Overview](docs/screenshots/overview.jpg) | ![A C# exception with file and line](docs/screenshots/issue-csharp.jpg) |
+| **Overview**: events and crashes over time, release health, what needs attention | **A C# exception**: Mono IL offsets resolved to `File.cs:line` with the build's Portable PDB |
+| ![A native crash](docs/screenshots/issue-native.jpg) | ![Alerts](docs/screenshots/alerts.jpg) |
+| **A Windows native crash** from crashpad, symbolicated with Unity's and Microsoft's symbol servers | **Alerts** to Discord, Slack, Teams, Google Chat, Mattermost, Telegram or a signed webhook |
+
+The web UI is built into the binary: live issue list, keyboard shortcuts (`?`), a command palette
+(`⌘K`), bulk resolve with undo, and **Settings → AI assistants** to connect Claude Code, Cursor or
+VS Code over [MCP](docs/mcp.md).
 
 ## Running it
 
@@ -102,7 +124,10 @@ plugins' PDBs / dSYMs with the same `debug-files upload`.
 ```sh
 cargo test                                   # unit and integration tests
 SENTRY_CLI=/path/to/sentry-cli cargo test --test sentry_cli   # against the real sentry-cli
+cd web && npm ci && npm run dev              # the UI on :5173, proxying the API to :8899
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the rest.
 
 Integration tests use envelopes recorded from a real Unity 6 player with Sentry Unity 4.8.0
 (`tests/fixtures/`, scrubbed), the matching Portable PDB, sentry-native's crashpad files and a
