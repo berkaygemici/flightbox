@@ -136,7 +136,9 @@ fn dif_json(info: &crate::difs::DifInfo, checksum: &str, name: &str, id: i64) ->
         "size": 0,
         "sha1": checksum,
         "dateCreated": iso(now_s()),
-        "data": {"type": info.kind, "features": info.features},
+        // An IL2CPP mapping has no object kind: an empty `data`, as Sentry serializes a debug file
+        // without one (sentry-cli only knows symbolic's kinds: dbg, src, ...).
+        "data": if info.kind == "il2cpp" { json!({}) } else { json!({"type": info.kind, "features": info.features}) },
     })
 }
 
@@ -189,8 +191,44 @@ async fn assemble_one(app: &AppState, project_id: i64, checksum: &str, file: Ass
         return Ok(json!({"state": "not_found", "missingChunks": missing}));
     }
 
+    // An IL2CPP line mapping belongs to an object already uploaded with the same debug id: its
+    // format decides the folder Symbolicator looks in.
+    let il2cpp_ids: Vec<String> = match file.debug_id.clone() {
+        Some(did) => {
+            let rows: Vec<(String, Option<String>)> = app
+                .db
+                .call(move |c| {
+                    let mut st = c.prepare("SELECT file_format, code_id FROM difs WHERE lower(debug_id) = lower(?)")?;
+                    Ok(st.query_map([did], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?)
+                })
+                .await?;
+            let parsed: Option<symbolic::common::DebugId> = file.debug_id.as_deref().and_then(|d| d.parse().ok());
+            let breakpad = parsed.map(|d| d.breakpad().to_string().to_lowercase());
+            let uuid = parsed.map(|d| d.uuid().as_simple().to_string());
+            let mut ids = Vec::new();
+            for (fmt, code) in &rows {
+                match fmt.as_str() {
+                    "pe" | "pdb" | "portablepdb" => ids.extend(breakpad.clone()),
+                    "macho" => ids.extend(code.clone().or(uuid.clone())),
+                    "elf" => ids.extend(code.clone()),
+                    _ => {}
+                }
+            }
+            if ids.is_empty() {
+                // Not seen yet: both forms a debug id can take.
+                ids.extend(breakpad);
+                ids.extend(uuid);
+            }
+            ids.sort();
+            ids.dedup();
+            ids
+        }
+        None => vec![],
+    };
+
     // Assemble, verify and store.
     let processor = app.processor.clone();
+    let requested = file.debug_id.clone();
     let chunks: Vec<String> = file.chunks.iter().map(|c| c.to_lowercase()).collect();
     let name = file.name.clone();
     let expected = checksum.to_string();
@@ -202,7 +240,12 @@ async fn assemble_one(app: &AppState, project_id: i64, checksum: &str, file: Ass
         if hex::encode(Sha1::digest(&data)) != expected {
             return Err("assembled file does not match its checksum".into());
         }
-        let infos = processor.store.store(&data, Some(&name)).map_err(|e| e.to_string())?;
+        let infos = if data.starts_with(b"{") {
+            let did = requested.as_deref().ok_or("an il2cpp line mapping needs the debug id it belongs to")?;
+            processor.store.store_il2cpp(&data, did, Some(&name), &il2cpp_ids).map_err(|e| e.to_string())?
+        } else {
+            processor.store.store(&data, Some(&name)).map_err(|e| e.to_string())?
+        };
         for c in &chunks {
             let _ = std::fs::remove_file(dir.join(c));
         }

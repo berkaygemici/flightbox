@@ -145,6 +145,46 @@ impl DifStore {
         Ok(infos)
     }
 
+    /// Stores an IL2CPP line mapping (`sentry-cli debug-files upload --il2cpp-mapping`): JSON
+    /// mapping generated C++ lines to C# lines, recognised as Sentry does by its first byte and
+    /// filed under the debug id the upload names (src/sentry/models/debugfile.py). It goes where
+    /// Symbolicator looks for it, `<id>/il2cpp` next to the object it belongs to; `ids` are those
+    /// object ids in the unified layout (symbolicator-sources paths.rs, get_unified_path).
+    pub fn store_il2cpp(&self, data: &[u8], debug_id: &str, name: Option<&str>, ids: &[String]) -> Result<Vec<DifInfo>, DifError> {
+        if !data.starts_with(b"{") || serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(data).is_err() {
+            return Err(DifError::Unsupported);
+        }
+        let mut infos = Vec::new();
+        for id in ids {
+            if id.len() < 3 || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+                continue;
+            }
+            let path = format!("{}/{}/il2cpp", &id[..2], &id[2..]);
+            let target = self.root.join(&path);
+            std::fs::create_dir_all(target.parent().expect("has parent"))?;
+            let tmp = target.with_extension("tmp");
+            std::fs::write(&tmp, data)?;
+            std::fs::rename(&tmp, &target)?;
+            let info = DifInfo {
+                debug_id: debug_id.to_string(),
+                code_id: None,
+                object_name: name.map(str::to_string),
+                arch: "any".into(),
+                file_format: "il2cpp".into(),
+                kind: "il2cpp".into(),
+                path,
+                features: vec!["il2cpp"],
+            };
+            let meta = serde_json::json!({ "name": name, "info": &info });
+            std::fs::write(target.with_extension("meta.json"), serde_json::to_vec(&meta).unwrap())?;
+            infos.push(info);
+        }
+        if infos.is_empty() {
+            return Err(DifError::NoId);
+        }
+        Ok(infos)
+    }
+
     /// Whether a debug file for `debug_id` (as sent in an event's `debug_meta`) is present.
     pub fn has_debug_id(&self, debug_id: &DebugId, suffix: &str) -> bool {
         let id = debug_id.breakpad().to_string().to_lowercase();

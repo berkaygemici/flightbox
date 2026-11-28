@@ -95,8 +95,10 @@ pub async fn symbolicate_minidump(
     Ok(resp)
 }
 
+/// Sentry's NATIVE_PLATFORMS (src/sentry/lang/native/utils.py): `csharp` is among them, since
+/// IL2CPP builds send C# exceptions whose frames carry native addresses in GameAssembly.
 fn is_native_platform(p: &str) -> bool {
-    matches!(p, "objc" | "cocoa" | "swift" | "native" | "c")
+    matches!(p, "objc" | "cocoa" | "swift" | "native" | "c" | "csharp")
 }
 
 /// Sentry's `_handles_frame`: a native frame with an address that was not symbolicated yet.
@@ -105,6 +107,11 @@ fn handles_frame(event_platform: &str, f: &Value) -> bool {
         return false;
     }
     let p = f.get("platform").and_then(Value::as_str).unwrap_or(event_platform);
+    // A Mono frame (method token + IL offset into a Portable PDB) is resolved by
+    // `managed::symbolicate_managed`, not as a native address.
+    if p == "csharp" && f.get("function_id").is_some() {
+        return false;
+    }
     is_native_platform(p) && f.get("instruction_addr").is_some_and(|a| !a.is_null())
 }
 
@@ -228,7 +235,7 @@ pub async fn symbolicate_event_stacktraces(client: &reqwest::Client, cfg: &Symbo
             }
             for c in by_idx.get(&native_idx).into_iter().flatten() {
                 let mut merged = raw_frame.clone();
-                if let (Some(m), Value::Object(add)) = (merged.as_object_mut(), merge_frame(c)) {
+                if let (Some(m), Value::Object(add)) = (merged.as_object_mut(), merge_frame(c, &platform)) {
                     for (k, v) in add {
                         m.insert(k, v);
                     }
@@ -284,10 +291,12 @@ fn trim(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// `_merge_frame`: one Symbolicator frame into an event frame.
-fn merge_frame(sym: &Value) -> Value {
+/// `_merge_frame`: one Symbolicator frame into an event frame. For `csharp` (IL2CPP) events the
+/// SDK's C# function and package names stay: Symbolicator only knows the C++ ones.
+fn merge_frame(sym: &Value, platform: &str) -> Value {
     let mut f = serde_json::Map::new();
-    if let Some(func) = sym.get("function").and_then(Value::as_str) {
+    let csharp = platform == "csharp";
+    if !csharp && let Some(func) = sym.get("function").and_then(Value::as_str) {
         f.insert("function".into(), json!(trim(func, 256)));
     }
     for k in [
@@ -307,6 +316,9 @@ fn merge_frame(sym: &Value) -> Value {
         "addr_mode",
         "sym_addr",
     ] {
+        if csharp && k == "package" {
+            continue;
+        }
         // Sentry copies only truthy values (`if symbolicated.get(k)`): no `lineno: 0`.
         if let Some(v) = sym.get(k).filter(|v| match v {
             Value::Null => false,
@@ -425,7 +437,7 @@ pub fn merge_minidump_response(event: &mut Value, resp: &Value) -> anyhow::Resul
         let frames: Vec<Value> = st
             .get("frames")
             .and_then(Value::as_array)
-            .map(|f| f.iter().rev().map(merge_frame).collect())
+            .map(|f| f.iter().rev().map(|x| merge_frame(x, "native")).collect())
             .unwrap_or_default();
         let mut stacktrace = json!({ "frames": frames });
         if let Some(r) = st.get("registers").filter(|r| r.is_object()) {
@@ -457,6 +469,23 @@ pub fn merge_minidump_response(event: &mut Value, resp: &Value) -> anyhow::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IL2CPP: the SDK sends C# frames with native addresses in GameAssembly; Mono frames carry a
+    /// method token and stay with the Portable PDB path. Symbolicator's C++ names do not replace
+    /// the SDK's C# ones.
+    #[test]
+    fn il2cpp_frames_are_native_mono_frames_are_not() {
+        let il2cpp = json!({"function": "Inventory.CountItems", "package": "Assembly-CSharp", "instruction_addr": "0x1040004fc", "in_app": true});
+        let mono = json!({"function": "Inventory.CountItems", "function_id": "0xe", "instruction_addr": "0x12", "addr_mode": "rel:3"});
+        assert!(handles_frame("csharp", &il2cpp));
+        assert!(!handles_frame("csharp", &mono));
+        assert!(!handles_frame("csharp", &json!({"function": "Update"})));
+        let sym = json!({"function": "Inventory_CountItems_mF1A2", "package": "/App/GameAssembly.dylib", "abs_path": "/game/Assets/Scripts/Inventory.cs", "lineno": 37, "status": "symbolicated"});
+        let m = merge_frame(&sym, "csharp");
+        assert!(m.get("function").is_none() && m.get("package").is_none());
+        assert_eq!((m["filename"].clone(), m["lineno"].clone()), (json!("Inventory.cs"), json!(37)));
+        assert_eq!(merge_frame(&sym, "native")["function"], "Inventory_CountItems_mF1A2");
+    }
 
     #[test]
     fn merges_response_like_sentry() {

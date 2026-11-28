@@ -77,6 +77,9 @@ async fn game_build_commands_work_with_only_the_token_changed() {
     let release = "My Game@1.2.3+build.7";
     run(&cli, &token, &["releases", "new", release, "--org", "studio", "--project", "my-game"]);
     run(&cli, &token, &["releases", "set-commits", release, "--auto", "--org", "studio"]);
+    // Without a repository integration sentry-cli reads the local git history and sends each
+    // commit's changed files, which suspect commits need.
+    assert!(t.query_i64("SELECT COUNT(*) FROM release_commit_files") > 0, "set-commits --auto sent no changed files");
     run(&cli, &token, &["releases", "finalize", release, "--org", "studio", "--project", "my-game"]);
     run(&cli, &token, &["deploys", "new", "--release", release, "-e", "playtest", "--org", "studio"]);
     let list = run(&cli, &token, &["releases", "list", "--org", "studio", "--project", "my-game"]);
@@ -85,4 +88,55 @@ async fn game_build_commands_work_with_only_the_token_changed() {
     assert_eq!(t.query_i64("SELECT COUNT(*) FROM releases WHERE version = 'My Game@1.2.3+build.7' AND date_released IS NOT NULL"), 1);
     assert!(t.query_i64("SELECT COUNT(*) FROM release_commits") >= 1, "set-commits --auto sent the local git history");
     assert_eq!(t.query_i64("SELECT COUNT(*) FROM deploys WHERE environment = 'playtest'"), 1);
+}
+
+/// IL2CPP: C++ in the shape IL2CPP generates (`//<source_info:File.cs:line>` above each statement),
+/// compiled with debug info; `sentry-cli debug-files upload --il2cpp-mapping` turns it into a
+/// C++-to-C# line mapping that Symbolicator reads next to the object. Needs clang and dsymutil
+/// (macOS); skipped without them.
+#[tokio::test(flavor = "multi_thread")]
+async fn il2cpp_line_mapping_is_stored_where_symbolicator_reads_it() {
+    let Some(cli) = sentry_cli() else {
+        eprintln!("SENTRY_CLI not set: skipping");
+        return;
+    };
+    if Command::new("dsymutil").arg("--version").output().is_err() {
+        eprintln!("no dsymutil: skipping");
+        return;
+    }
+    let mut t = TestApp::with_config(|c| c.public_url = None);
+    let url = serve(&t).await;
+    let token = {
+        let c = t.app.db.lock();
+        flightbox::api::tokens::create_org_token(&c, "studio", &url, "build").unwrap()
+    };
+    t.org_token = token.clone();
+    let dir = std::env::temp_dir().join(format!("flightbox-il2cpp-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cpp = "#include <cstdio>\n\nextern \"C\" int Inventory_CountItems_m1(int* items, int n)\n{\n\tint v = 0;\n\t{\n\t\t//<source_info:/game/Assets/Scripts/Inventory.cs:37>\n\t\tv = items[n];\n\t\t//<source_info:/game/Assets/Scripts/Inventory.cs:38>\n\t\treturn v;\n\t}\n}\n\nint main() { int a[2] = {1, 2}; std::printf(\"%d\", Inventory_CountItems_m1(a, 1)); return 0; }\n";
+    std::fs::write(dir.join("Bulk_Assembly-CSharp_0.cpp"), cpp).unwrap();
+    let sh = |cmd: &str, args: &[&str]| {
+        let out = Command::new(cmd).args(args).current_dir(&dir).output().unwrap();
+        assert!(out.status.success(), "{cmd} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    sh("clang++", &["-g", "-O0", "-c", "Bulk_Assembly-CSharp_0.cpp", "-o", "bulk.o"]);
+    sh("clang++", &["bulk.o", "-o", "GameAssembly"]);
+    sh("dsymutil", &["GameAssembly"]);
+    let dsym = dir.join("GameAssembly.dSYM");
+    let up = run(&cli, &token, &["debug-files", "upload", "--org", "studio", "--project", "my-game", "--il2cpp-mapping", "--wait", dsym.to_str().unwrap()]);
+    assert!(up.contains("Resolved il2cpp mappings for 1"), "{up}");
+    assert!(!up.contains("error"), "{up}");
+    // Next to the Mach-O's debug info, under its UUID (Symbolicator's unified layout).
+    let (debug_path, il2cpp_path): (String, String) = {
+        let c = t.app.db.lock();
+        (
+            c.query_row("SELECT path FROM difs WHERE file_format = 'macho' AND kind = 'dbg'", [], |r| r.get(0)).unwrap(),
+            c.query_row("SELECT path FROM difs WHERE file_format = 'il2cpp'", [], |r| r.get(0)).unwrap(),
+        )
+    };
+    assert_eq!(il2cpp_path, debug_path.replace("debuginfo", "il2cpp"));
+    let mapping: serde_json::Value = serde_json::from_slice(&std::fs::read(t.app.processor.store.root().join(&il2cpp_path)).unwrap()).unwrap();
+    let file = mapping.as_object().unwrap().iter().find(|(k, _)| k.ends_with("Bulk_Assembly-CSharp_0.cpp")).unwrap().1;
+    assert_eq!(file["/game/Assets/Scripts/Inventory.cs"]["8"], 37, "C++ line 8 is C# line 37: {mapping}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
