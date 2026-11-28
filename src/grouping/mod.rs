@@ -180,11 +180,25 @@ impl Grouper {
                 return Some(all);
             }
         }
-        // 2. Threads: only when exactly one thread has a stack trace.
+        // 2. Threads (`threads:v1`): the single crashed thread, else the single current thread,
+        //    else the only thread.
         if let Some(threads) = event.pointer("/threads/values").and_then(Value::as_array) {
-            let stacks: Vec<&Value> = threads.iter().filter_map(|t| t.get("stacktrace")).collect();
-            if stacks.len() == 1 {
-                let (vals, contributes) = self.stacktrace_values(stacks[0], event, platform, app, None);
+            let flagged = |k: &str| -> Vec<&Value> {
+                threads.iter().filter(|t| t.get(k).and_then(Value::as_bool) == Some(true)).collect()
+            };
+            let crashed = flagged("crashed");
+            let current = flagged("current");
+            let pick = if crashed.len() == 1 {
+                Some(crashed[0])
+            } else if current.len() == 1 {
+                Some(current[0])
+            } else if threads.len() == 1 {
+                Some(&threads[0])
+            } else {
+                None
+            };
+            if let Some(st) = pick.and_then(|t| t.get("stacktrace")) {
+                let (vals, contributes) = self.stacktrace_values(st, event, platform, app, None);
                 if contributes {
                     return Some(prefix("threads", vals));
                 }
