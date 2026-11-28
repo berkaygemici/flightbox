@@ -20,6 +20,7 @@ regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
 rmp-serde = "1.3.1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 rust-ophio = { git = "https://github.com/getsentry/ophio", rev = "8af405b1e0e8c95d57d86a4613850812d986eb5d", version = "0.0.0" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

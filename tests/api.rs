@@ -209,3 +209,18 @@ async fn overview_and_events() {
     assert_eq!(events.as_array().unwrap().len(), 2);
     assert!(events[0]["shortId"].as_str().unwrap().starts_with("DUDE-TRUST-ME-"));
 }
+
+#[tokio::test]
+async fn unknown_api_paths_are_json_404_and_others_serve_the_app() {
+    let t = TestApp::new();
+    let (s, v) = t.api("GET", "/api/0/nope/", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert!(v["detail"].is_string(), "an API client gets JSON, not the web app");
+    let req = axum::http::Request::get("/sefik-studios/dude-trust-me/issues").body(axum::body::Body::empty()).unwrap();
+    let (s, h, _) = t.request(req).await;
+    // With the UI built (web/dist) this is index.html; without it, a 404 that says so.
+    assert!(s == StatusCode::OK || s == StatusCode::NOT_FOUND);
+    if s == StatusCode::OK {
+        assert!(h.get("content-type").unwrap().to_str().unwrap().starts_with("text/html"));
+    }
+}

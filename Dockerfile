@@ -1,4 +1,11 @@
-# flightbox: one static-ish binary on a slim Debian base.
+# flightbox: one binary (web UI embedded) on a slim Debian base.
+FROM node:22-bookworm-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web ./
+RUN npm run build
+
 FROM rust:1-bookworm AS build
 WORKDIR /src
 # Keep the build gentle on small machines.
@@ -6,6 +13,7 @@ ARG JOBS=4
 ENV CARGO_BUILD_JOBS=$JOBS
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY --from=web /web/dist ./web/dist
 # Integration tests are not part of the image; the crate builds without them.
 RUN mkdir -p tests && cargo build --release --locked --bin flightbox && strip target/release/flightbox
 

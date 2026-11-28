@@ -14,4 +14,5 @@ pub mod ratelimit;
 pub mod reprocess;
 pub mod retention;
 pub mod server;
+pub mod web;
 pub mod worker;
