@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type Project } from '../lib/api';
   import { ago, bytes } from '../lib/format';
+  import Icon from '../lib/Icon.svelte';
   import { link } from '../lib/router.svelte';
   import { session } from '../lib/session.svelte';
 
@@ -9,13 +10,20 @@
   const pbase = $derived(`/projects/${org}/${project.slug}`);
   const base = $derived(`/${org}/${project.slug}/settings`);
   const TABS = [
-    { key: 'keys', label: 'Client keys' },
-    { key: 'alerts', label: 'Alerts' },
-    { key: 'debug-files', label: 'Debug files' },
-    { key: 'project', label: 'Data & privacy' },
-    { key: 'members', label: 'Members' },
-    { key: 'tokens', label: 'API tokens' },
-  ];
+    { key: 'keys', label: 'Client keys', icon: 'key' },
+    { key: 'alerts', label: 'Alerts', icon: 'bell' },
+    { key: 'debug-files', label: 'Debug files', icon: 'file' },
+    { key: 'project', label: 'Data & privacy', icon: 'shield' },
+    { key: 'members', label: 'Members', icon: 'users' },
+    { key: 'tokens', label: 'API tokens', icon: 'token' },
+  ] as const;
+
+  let copied = $state<string | null>(null);
+  async function copy(text: string) {
+    await navigator.clipboard.writeText(text);
+    copied = text;
+    setTimeout(() => (copied = null), 1400);
+  }
 
   let data = $state<any>(null);
   let error = $state<string | null>(null);
@@ -87,131 +95,180 @@
   });
 </script>
 
+<header class="head">
+  <h1>Settings</h1>
+  <p class="faint">{project.name}</p>
+</header>
+
 <div class="wrap">
   <nav class="side">
     {#each TABS as t}
-      <a href="{base}/{t.key}" use:link class:active={tab === t.key}>{t.label}</a>
+      <a href="{base}/{t.key}" use:link class:on={tab === t.key}><Icon name={t.icon} size={15} /> {t.label}</a>
     {/each}
   </nav>
   <section class="body">
-    {#if error}<div class="err" role="alert">{error}</div>{/if}
-    {#if notice}<div class="ok">{notice}</div>{/if}
+    {#if error}<div class="msg err" role="alert">{error}</div>{/if}
+    {#if notice}<div class="msg ok"><Icon name="check" size={14} stroke={2} /> {notice}</div>{/if}
     {#if !data && !error}
       <div class="spin"></div>
     {:else if tab === 'keys' && data}
-      <h2>Client keys (DSN)</h2>
-      <p class="muted">Set the DSN in the Sentry options of the game. Nothing else changes in the client.</p>
+      <div class="intro">
+        <h2>Client keys</h2>
+        <p>Put the DSN into the game's Sentry options. Nothing else in the client changes.</p>
+      </div>
       {#each data as k (k.id)}
-        <div class="card box">
-          <div class="row"><strong>{k.name}</strong>{#if !k.isActive}<span class="badge neutral">disabled</span>{/if}<span class="faint">created {ago(k.dateCreated)}</span></div>
-          <label class="lbl">DSN<input class="input mono wide" readonly value={k.dsn.public} onfocus={(e) => (e.target as HTMLInputElement).select()} /></label>
-          <label class="lbl">Minidump endpoint (crashpad)<input class="input mono wide" readonly value={k.dsn.minidump} onfocus={(e) => (e.target as HTMLInputElement).select()} /></label>
+        <div class="panel box">
+          <div class="box-h">
+            <strong>{k.name}</strong>
+            {#if k.isActive}<span class="pill good">active</span>{:else}<span class="pill plain">disabled</span>{/if}
+            <span class="faint grow">created {ago(k.dateCreated)}</span>
+          </div>
+          {#each [['DSN', k.dsn.public], ['Minidump endpoint (crashpad)', k.dsn.minidump]] as [label, value]}
+            <div class="field">
+              <span class="lbl">{label}</span>
+              <div class="copyrow">
+                <input class="input mono" readonly {value} onfocus={(e) => (e.target as HTMLInputElement).select()} />
+                <button type="button" class="btn" onclick={() => copy(value)}>{copied === value ? 'Copied' : 'Copy'}</button>
+              </div>
+            </div>
+          {/each}
           {#if session.isAdmin}
-            <form class="row" onsubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget as HTMLFormElement); const c = Number(f.get('count')); const w = Number(f.get('window')); run(() => api.put(`${pbase}/keys/${k.id}/`, { rateLimit: c > 0 ? { count: c, window: w } : null }), 'Rate limit saved'); }}>
-              <span class="muted">Rate limit</span>
-              <input class="input num" name="count" type="number" min="0" placeholder="events" value={k.rateLimit?.count ?? ''} /> per
+            <form class="line" onsubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget as HTMLFormElement); const c = Number(f.get('count')); const w = Number(f.get('window')); run(() => api.put(`${pbase}/keys/${k.id}/`, { rateLimit: c > 0 ? { count: c, window: w } : null }), 'Rate limit saved'); }}>
+              <span class="lbl">Rate limit</span>
+              <input class="input num" name="count" type="number" min="0" placeholder="none" value={k.rateLimit?.count ?? ''} />
+              <span class="faint">events per</span>
               <select class="input" name="window" value={String(k.rateLimit?.window ?? 60)}><option value="60">minute</option><option value="3600">hour</option><option value="86400">day</option></select>
-              <button class="btn small">Save</button>
-              <button type="button" class="btn small" onclick={() => run(() => api.put(`${pbase}/keys/${k.id}/`, { isActive: !k.isActive }))}>{k.isActive ? 'Disable' : 'Enable'}</button>
+              <button class="btn sm">Save</button>
+              <span class="grow"></span>
+              <button type="button" class="btn sm {k.isActive ? 'danger' : ''}" onclick={() => run(() => api.put(`${pbase}/keys/${k.id}/`, { isActive: !k.isActive }))}>{k.isActive ? 'Disable key' : 'Enable key'}</button>
             </form>
           {/if}
         </div>
       {/each}
-      {#if session.isAdmin}<button class="btn" onclick={() => run(() => api.post(`${pbase}/keys/`, { name: 'New key' }), 'Key created')}>New key</button>{/if}
+      {#if session.isAdmin}<div><button class="btn" onclick={() => run(() => api.post(`${pbase}/keys/`, { name: 'New key' }), 'Key created')}>New key</button></div>{/if}
     {:else if tab === 'alerts' && data}
-      <h2>Alerts</h2>
-      <p class="muted">Rules post to a Discord channel webhook. A rule fires at most every 30 minutes per issue.</p>
-      {#each data as r (r.id)}
-        <div class="card box">
-          <div class="row"><strong>{r.name}</strong><span class="faint">{r.conditions.map(describe).join(' · ')}</span></div>
-          <div class="row faint">{r.filters?.environment ? `environments: ${r.filters.environment.join(', ')}` : 'all environments'} · last fired {r.lastFired ? ago(r.lastFired) : 'never'}</div>
-          <div class="row">
-            <button class="btn small" onclick={() => run(() => api.post(`${pbase}/alert-rules/${r.id}/test/`), 'Test message sent')}>Send test</button>
-            <button class="btn small danger" onclick={() => run(() => api.del(`${pbase}/alert-rules/${r.id}/`))}>Delete</button>
+      <div class="intro">
+        <h2>Alerts</h2>
+        <p>Rules post to a Discord channel webhook. A rule fires at most every 30 minutes per issue.</p>
+      </div>
+      {#if data.length}
+        <div class="panel list">
+          {#each data as r (r.id)}
+            <div class="item">
+              <span class="item-ic"><Icon name="bell" size={15} /></span>
+              <div class="item-t">
+                <strong>{r.name}</strong>
+                <div class="chips">{#each r.conditions as c}<span class="pill plain">{describe(c)}</span>{/each}</div>
+                <div class="faint small">{r.filters?.environment ? `Only ${r.filters.environment.join(', ')}` : 'All environments'} · last fired {r.lastFired ? ago(r.lastFired) : 'never'}</div>
+              </div>
+              <button class="btn sm" onclick={() => run(() => api.post(`${pbase}/alert-rules/${r.id}/test/`), 'Test message sent')}>Send test</button>
+              <button class="btn sm danger" onclick={() => run(() => api.del(`${pbase}/alert-rules/${r.id}/`))}>Delete</button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <form class="panel box" onsubmit={(e) => { e.preventDefault(); run(() => api.post(`${pbase}/alert-rules/`, alertBody()), 'Rule created'); }}>
+        <div class="box-h"><strong>New rule</strong></div>
+        <label class="field"><span class="lbl">Name</span><input class="input" bind:value={alertForm.name} required /></label>
+        <label class="field"><span class="lbl">Discord webhook URL</span><input class="input mono" bind:value={alertForm.webhook} placeholder="https://discord.com/api/webhooks/…" required /></label>
+        <div class="field">
+          <span class="lbl">Fire when</span>
+          <div class="checks">
+            <label><input type="checkbox" bind:checked={alertForm.newIssue} /> A new issue appears</label>
+            <label><input type="checkbox" bind:checked={alertForm.regression} /> A resolved issue comes back</label>
+            <label><input type="checkbox" bind:checked={alertForm.fatal} /> The game crashes</label>
+            <label><input type="checkbox" bind:checked={alertForm.freq} /> More than <input class="input num" type="number" bind:value={alertForm.freqCount} /> events in <input class="input num" type="number" bind:value={alertForm.freqWindow} /> minutes</label>
+            <label><input type="checkbox" bind:checked={alertForm.health} /> Crash-free sessions drop below <input class="input num" type="number" step="0.1" bind:value={alertForm.threshold} /> %</label>
           </div>
         </div>
-      {/each}
-      <form class="card box" onsubmit={(e) => { e.preventDefault(); run(() => api.post(`${pbase}/alert-rules/`, alertBody()), 'Rule created'); }}>
-        <strong>New rule</strong>
-        <label class="lbl">Name<input class="input wide" bind:value={alertForm.name} required /></label>
-        <label class="lbl">Discord webhook URL<input class="input wide mono" bind:value={alertForm.webhook} placeholder="https://discord.com/api/webhooks/…" required /></label>
-        <div class="checks">
-          <label><input type="checkbox" bind:checked={alertForm.newIssue} /> New issue</label>
-          <label><input type="checkbox" bind:checked={alertForm.regression} /> Regression</label>
-          <label><input type="checkbox" bind:checked={alertForm.fatal} /> Crash</label>
-          <label><input type="checkbox" bind:checked={alertForm.freq} /> More than <input class="input num" type="number" bind:value={alertForm.freqCount} /> events in <input class="input num" type="number" bind:value={alertForm.freqWindow} /> min</label>
-          <label><input type="checkbox" bind:checked={alertForm.health} /> Crash-free sessions below <input class="input num" type="number" step="0.1" bind:value={alertForm.threshold} />%</label>
-        </div>
-        <label class="lbl">Only these environments (comma separated, empty = all)<input class="input wide" bind:value={alertForm.envs} placeholder="demo, production" /></label>
+        <label class="field"><span class="lbl">Only these environments <span class="faint">(comma separated, empty means all)</span></span><input class="input" bind:value={alertForm.envs} placeholder="demo, production" /></label>
         <div><button class="btn primary">Create rule</button></div>
       </form>
     {:else if tab === 'debug-files' && data}
-      <h2>Debug files</h2>
-      <p class="muted">Uploaded with <code>sentry-cli debug-files upload --wait</code>. Unity's engine and Microsoft's system symbols come from their public symbol servers.</p>
-      {#if !data.length}<div class="empty card">No debug files yet.</div>{/if}
-      <div class="card list">
-        {#each data as d (d.id)}
-          <div class="dif">
-            <span class="mono name">{d.objectName}</span>
-            <span class="mono faint">{d.debugId}</span>
-            <span class="faint">{d.symbolType}{d.cpuName && d.cpuName !== 'unknown' ? ` · ${d.cpuName}` : ''} · {d.data.features.join(', ')}</span>
-            <span class="faint">{ago(d.dateCreated)}</span>
-          </div>
-        {/each}
+      <div class="intro">
+        <h2>Debug files</h2>
+        <p>Uploaded with <code>sentry-cli debug-files upload --wait</code>. Unity's engine and Microsoft's system symbols come from their public symbol servers.</p>
       </div>
+      {#if !data.length}
+        <div class="empty panel"><strong>No debug files yet</strong>They appear after the first build upload.</div>
+      {:else}
+        <div class="panel list">
+          {#each data as d (d.id)}
+            <div class="item">
+              <span class="item-ic"><Icon name="file" size={15} /></span>
+              <div class="item-t">
+                <strong class="mono">{d.objectName}</strong>
+                <div class="faint small mono">{d.debugId}</div>
+              </div>
+              <span class="pill plain">{d.symbolType}{d.cpuName && d.cpuName !== 'unknown' ? ` · ${d.cpuName}` : ''}</span>
+              <span class="faint small feat">{d.data.features.join(', ')}</span>
+              <span class="faint small">{ago(d.dateCreated)}</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
     {:else if tab === 'project' && data}
-      <h2>Data & privacy</h2>
-      <p class="muted">Player IPs, user names in paths, machine names and sensitive keys are scrubbed before anything is stored. Minidumps hold pieces of a player's memory and expire before the events.</p>
-      <form class="card box" onsubmit={(e) => { e.preventDefault(); run(() => api.put(`${pbase}/`, { eventRetentionDays: Number(retention.events), minidumpRetentionDays: Number(retention.dumps) }), 'Saved'); }}>
-        <label class="lbl">Keep events for (days)<input class="input num" type="number" min="1" max="3650" bind:value={retention.events} disabled={!session.isAdmin} /></label>
-        <label class="lbl">Keep minidumps for (days)<input class="input num" type="number" min="1" max="3650" bind:value={retention.dumps} disabled={!session.isAdmin} /></label>
+      <div class="intro">
+        <h2>Data & privacy</h2>
+        <p>Player IPs, user names in paths, machine names and sensitive keys are scrubbed before anything is stored. Minidumps hold pieces of a player's memory and expire before the events.</p>
+      </div>
+      <form class="panel box" onsubmit={(e) => { e.preventDefault(); run(() => api.put(`${pbase}/`, { eventRetentionDays: Number(retention.events), minidumpRetentionDays: Number(retention.dumps) }), 'Saved'); }}>
+        <div class="box-h"><strong>Retention</strong></div>
+        <div class="grid2">
+          <label class="field"><span class="lbl">Keep events for</span><span class="suffix"><input class="input num" type="number" min="1" max="3650" bind:value={retention.events} disabled={!session.isAdmin} /> days</span></label>
+          <label class="field"><span class="lbl">Keep minidumps for</span><span class="suffix"><input class="input num" type="number" min="1" max="3650" bind:value={retention.dumps} disabled={!session.isAdmin} /> days</span></label>
+        </div>
         {#if session.isAdmin}<div><button class="btn primary">Save</button></div>{/if}
       </form>
     {:else if tab === 'members' && data}
-      <h2>Members</h2>
-      <div class="card list">
+      <div class="intro"><h2>Members</h2><p>Everyone who can sign in to this organization.</p></div>
+      <div class="panel list">
         {#each data as m (m.id)}
-          <div class="dif">
-            <span>{m.name} <span class="faint">{m.email}</span></span>
-            <span>{m.isAdmin ? 'Admin' : 'Member'}</span>
-            <span class="faint">joined {ago(m.dateJoined)}</span>
+          <div class="item">
+            <span class="avatar">{(m.name || m.email).slice(0, 1).toUpperCase()}</span>
+            <div class="item-t"><strong>{m.name || m.email}</strong><div class="faint small">{m.email}</div></div>
+            <span class="pill {m.isAdmin ? 'new' : 'plain'}">{m.isAdmin ? 'Admin' : 'Member'}</span>
+            <span class="faint small">joined {ago(m.dateJoined)}</span>
             {#if session.isAdmin && m.id !== session.user?.id}
-              <button class="btn small danger" onclick={() => run(() => api.del(`/organizations/${org}/members/${m.id}/`))}>Remove</button>
+              <button class="btn sm danger" onclick={() => run(() => api.del(`/organizations/${org}/members/${m.id}/`))}>Remove</button>
             {/if}
           </div>
         {/each}
       </div>
       {#if session.isAdmin}
-        <form class="card box" onsubmit={(e) => { e.preventDefault(); run(() => api.post(`/organizations/${org}/members/`, member), 'Member added'); }}>
-          <strong>Add member</strong>
-          <div class="row">
-            <input class="input" type="email" placeholder="email" bind:value={member.email} required />
-            <input class="input" type="password" placeholder="password (10+ characters)" bind:value={member.password} minlength="10" required />
-            <label><input type="checkbox" bind:checked={member.isAdmin} /> admin</label>
+        <form class="panel box" onsubmit={(e) => { e.preventDefault(); run(() => api.post(`/organizations/${org}/members/`, member), 'Member added'); }}>
+          <div class="box-h"><strong>Add member</strong></div>
+          <div class="line">
+            <input class="input grow" type="email" placeholder="Email" bind:value={member.email} required />
+            <input class="input grow" type="password" placeholder="Password (10+ characters)" bind:value={member.password} minlength="10" required />
+            <label class="inline"><input type="checkbox" bind:checked={member.isAdmin} /> Admin</label>
             <button class="btn primary">Add</button>
           </div>
         </form>
       {/if}
     {:else if tab === 'tokens' && data}
-      <h2>API tokens</h2>
-      {#if newToken}<div class="ok">New token (shown once): <code class="tok">{newToken}</code></div>{/if}
-      <div class="card list">
-        {#each data as t (t.id)}
-          <div class="dif">
-            <span>{t.name}</span><span class="mono faint">{t.tokenLastCharacters}</span>
-            <span class="faint">used {t.lastUsed ? ago(t.lastUsed) : 'never'}</span>
-            <button class="btn small danger" onclick={() => run(() => api.del(`/api-tokens/${t.id}/`))}>Revoke</button>
-          </div>
-        {/each}
-      </div>
-      <form class="row" onsubmit={async (e) => { e.preventDefault(); const r: any = await api.post('/api-tokens/', { name: tokenName || 'token' }); newToken = r.token; tokenName = ''; load(); }}>
-        <input class="input" placeholder="token name" bind:value={tokenName} /><button class="btn">Create personal token</button>
+      <div class="intro"><h2>API tokens</h2><p>Personal tokens act as you; organization tokens are for build machines.</p></div>
+      {#if newToken}<div class="msg ok tokmsg">New token, shown once: <code class="tok">{newToken}</code><button class="btn sm" onclick={() => copy(newToken ?? '')}>{copied === newToken ? 'Copied' : 'Copy'}</button></div>{/if}
+      {#if data.length}
+        <div class="panel list">
+          {#each data as t (t.id)}
+            <div class="item">
+              <span class="item-ic"><Icon name="token" size={15} /></span>
+              <div class="item-t"><strong>{t.name}</strong><div class="faint small mono">…{t.tokenLastCharacters}</div></div>
+              <span class="faint small">used {t.lastUsed ? ago(t.lastUsed) : 'never'}</span>
+              <button class="btn sm danger" onclick={() => run(() => api.del(`/api-tokens/${t.id}/`))}>Revoke</button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <form class="line" onsubmit={async (e) => { e.preventDefault(); const r: any = await api.post('/api-tokens/', { name: tokenName || 'token' }); newToken = r.token; tokenName = ''; load(); }}>
+        <input class="input grow" placeholder="Token name" bind:value={tokenName} /><button class="btn">Create personal token</button>
       </form>
       {#if session.isAdmin}
-        <div class="card box">
-          <strong>Build machine token</strong>
+        <div class="panel box">
+          <div class="box-h"><strong>Build machine token</strong></div>
           <p class="muted">An organization token for <code>sentry-cli</code> in the game's build. It carries this server's URL, so setting <code>SENTRY_AUTH_TOKEN</code> is the only change.</p>
-          {#if orgToken}<code class="tok">{orgToken}</code>{/if}
+          {#if orgToken}<div class="copyrow"><input class="input mono" readonly value={orgToken} /><button class="btn" onclick={() => copy(orgToken ?? '')}>{copied === orgToken ? 'Copied' : 'Copy'}</button></div>{/if}
           <div><button class="btn" onclick={async () => { const r: any = await api.post(`/organizations/${org}/org-auth-tokens/`, { name: 'build' }); orgToken = r.token; }}>Create organization token</button></div>
         </div>
       {/if}
@@ -220,27 +277,52 @@
 </div>
 
 <style>
-  .wrap { display: grid; grid-template-columns: 190px 1fr; gap: 28px; }
-  .side { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 72px; align-self: start; }
-  .side a { padding: 6px 10px; border-radius: 6px; color: var(--text-2); }
-  .side a:hover { background: rgba(0, 0, 0, 0.035); color: var(--text); }
-  .side a.active { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); font-weight: 500; }
-  .body { display: flex; flex-direction: column; gap: 14px; max-width: 860px; }
-  h2 { font-size: 18px; }
-  .muted { margin: -6px 0 0; }
-  .box { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
-  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-2); }
-  .wide { width: 100%; }
-  .num { width: 84px; }
-  .checks { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
-  .checks label { display: flex; gap: 8px; align-items: center; }
+  .head { margin-bottom: 24px; }
+  h1 { font-size: 26px; letter-spacing: -0.025em; margin-bottom: 4px; }
+  .wrap { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 40px; }
+  .side { display: flex; flex-direction: column; gap: 1px; position: sticky; top: 24px; align-self: start; }
+  .side a { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 7px; color: var(--ink-2); font-weight: 500; }
+  .side a :global(svg) { color: var(--ink-3); }
+  .side a:hover { background: var(--hover); color: var(--ink); }
+  .side a.on { background: var(--sunk); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+  .side a.on :global(svg) { color: var(--ink); }
+  .body { display: flex; flex-direction: column; gap: 16px; max-width: 820px; min-width: 0; }
+  .intro h2 { font-size: 18px; margin-bottom: 4px; }
+  .intro p { color: var(--ink-2); max-width: 640px; }
+  .box { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .box-h { display: flex; align-items: center; gap: 10px; }
+  .box-h strong { font-size: 14.5px; }
+  .grow { flex: 1; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .lbl { font-size: 12.5px; font-weight: 500; color: var(--ink-2); }
+  .copyrow { display: flex; gap: 8px; }
+  .copyrow .input { flex: 1; font-size: 12.5px; }
+  .line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--line); }
+  form.line:not(.box .line) { border-top: 0; padding-top: 0; }
+  .num { width: 88px; }
+  .checks { display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; }
+  .checks label, .inline { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+  .checks .num { height: 30px; width: 76px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .suffix { display: flex; gap: 8px; align-items: center; color: var(--ink-2); }
   .list { overflow: hidden; }
-  .dif { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
-  .dif:last-child { border-bottom: 0; }
-  .dif span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .name { font-weight: 600; }
-  .err { background: var(--fatal-soft); color: var(--fatal); padding: 8px 12px; border-radius: 8px; }
-  .ok { background: var(--new-soft); color: #13603b; padding: 8px 12px; border-radius: 8px; word-break: break-all; }
-  .tok { word-break: break-all; background: var(--bg); padding: 4px 6px; border-radius: 4px; }
+  .item { display: flex; gap: 14px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .item:last-child { border-bottom: 0; }
+  .item-ic { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-2); flex-shrink: 0; }
+  .item-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .item-t strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chips { display: flex; gap: 5px; flex-wrap: wrap; }
+  .small { font-size: 12px; }
+  .feat { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line-2); display: grid; place-items: center; font-weight: 600; color: var(--ink-2); flex-shrink: 0; }
+  .msg { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--r); font-size: 13px; }
+  .msg.err { background: var(--crash-bg); color: var(--crash); }
+  .msg.ok { background: var(--good-bg); color: var(--good); }
+  .tokmsg { flex-wrap: wrap; }
+  .tok { word-break: break-all; background: var(--canvas); padding: 3px 7px; border-radius: 5px; color: var(--ink); flex: 1; }
+  code { background: var(--sunk); padding: 1px 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line); }
+  @media (max-width: 900px) {
+    .wrap { grid-template-columns: 1fr; gap: 16px; }
+    .side { position: static; flex-direction: row; flex-wrap: wrap; }
+  }
 </style>

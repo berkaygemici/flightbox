@@ -41,17 +41,23 @@ export function percent(v: number | null | undefined, digits = 2): string {
 export function bytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
 /** Splits "Type: value" titles for display. */
 export function splitTitle(title: string, metadataType?: string): { type: string; value: string } {
   // Only errors have a type; a log message like "crashlab: door lost" stays whole.
   if (metadataType && title.startsWith(`${metadataType}: `)) {
-    return { type: metadataType, value: title.slice(metadataType.length + 2) };
+    return { type: metadataType, value: dropRepeat(metadataType, title.slice(metadataType.length + 2)) };
   }
   if (metadataType && title === metadataType) return { type: metadataType, value: '' };
   return { type: '', value: title };
+}
+
+/** A native value often repeats its type ("Fatal Error: EXCEPTION_ACCESS_VIOLATION / 0x…"); that says nothing new. */
+export function dropRepeat(type: string, value: string): string {
+  return type && value.includes(type) ? '' : value;
 }
 
 /** A culprit with C++ parameter lists trimmed: `Foo::Bar(int, char*) (file.cpp)` → `Foo::Bar (file.cpp)`. */
