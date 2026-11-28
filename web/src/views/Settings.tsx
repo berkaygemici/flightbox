@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Check as CheckIcon, Copy, FileCode2, KeyRound, Plus, Shield, Trash2, UserPlus, Users, Webhook, type LucideIcon } from 'lucide-react';
+import { Bell, Bot, Check as CheckIcon, Copy, FileCode2, KeyRound, Plus, Shield, Trash2, UserPlus, Users, Webhook, type LucideIcon } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { api, type ApiToken, type ClientKey, type DebugFile, type Member, type ProjectDetail } from '../lib/api';
@@ -10,6 +10,7 @@ import { Link } from '../lib/router';
 import { useMe } from '../lib/session';
 import { toast } from '../components/Toasts';
 import { Alerts } from './AlertsSettings';
+import { Mcp } from './McpSettings';
 import { Check, Empty, Loading, Tip } from '../components/ui';
 
 const TABS: { key: string; label: string; icon: LucideIcon }[] = [
@@ -17,6 +18,7 @@ const TABS: { key: string; label: string; icon: LucideIcon }[] = [
   { key: 'alerts', label: 'Alerts', icon: Bell },
   { key: 'debug-files', label: 'Debug files', icon: FileCode2 },
   { key: 'project', label: 'Data & privacy', icon: Shield },
+  { key: 'mcp', label: 'AI assistants', icon: Bot },
   { key: 'members', label: 'Members', icon: Users },
   { key: 'tokens', label: 'API tokens', icon: Webhook },
 ];
@@ -67,6 +69,7 @@ export function Settings({ tab }: { tab: string }) {
           {current.key === 'alerts' && <Alerts />}
           {current.key === 'debug-files' && <DebugFiles />}
           {current.key === 'project' && <DataPrivacy />}
+          {current.key === 'mcp' && <Mcp />}
           {current.key === 'members' && <Members />}
           {current.key === 'tokens' && <Tokens />}
         </motion.section>

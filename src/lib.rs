@@ -9,6 +9,7 @@ pub mod difs;
 pub mod dotnet;
 pub mod envelope;
 pub mod grouping;
+pub mod mcp;
 pub mod notify;
 pub mod process;
 pub mod ratelimit;

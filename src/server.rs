@@ -44,6 +44,7 @@ pub fn router(app: AppState) -> Router {
         .route("/health", get(|| async { "ok" }));
     ingest
         .merge(crate::api::router())
+        .merge(crate::mcp::router())
         .fallback(crate::web::serve)
         .layer(axum::extract::DefaultBodyLimit::max(max))
         .with_state(app)

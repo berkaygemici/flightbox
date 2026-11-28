@@ -106,6 +106,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       { k: 'Alerts', p: '/settings/alerts', i: <Settings size={15} /> },
       { k: 'Debug files', p: '/settings/debug-files', i: <Settings size={15} /> },
       { k: 'Data & privacy', p: '/settings/project', i: <Settings size={15} /> },
+      { k: 'AI assistants (MCP)', p: '/settings/mcp', i: <Settings size={15} /> },
       { k: 'Members', p: '/settings/members', i: <Settings size={15} /> },
       { k: 'API tokens', p: '/settings/tokens', i: <Settings size={15} /> },
     ];

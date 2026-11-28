@@ -11,6 +11,9 @@ usage:
                                             admin user with an API token for sentry-cli
   flightbox token --email <e> [--name <n>]  create another API token for a user
   flightbox difs-import <store> <file>...   put local debug files into a debug file store
+  flightbox mcp [--url <u>] [--token <t>]   MCP server over stdio for AI assistants, forwarding
+                                            to a flightbox server (or FLIGHTBOX_URL and
+                                            FLIGHTBOX_TOKEN); the server also serves it at /mcp
 
 environment:
   FLIGHTBOX_LISTEN                 address to listen on (0.0.0.0:8899)
@@ -28,6 +31,14 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    // stdout carries the MCP protocol in `mcp` mode: logs go to stderr.
+    if args.get(1).map(String::as_str) == Some("mcp") {
+        tracing_subscriber::fmt().with_writer(std::io::stderr).with_env_filter(tracing_subscriber::EnvFilter::new("warn")).init();
+        let url = arg(&args, "--url").or_else(|| std::env::var("FLIGHTBOX_URL").ok()).ok_or_else(|| anyhow::anyhow!("pass --url or set FLIGHTBOX_URL"))?;
+        let token = arg(&args, "--token").or_else(|| std::env::var("FLIGHTBOX_TOKEN").ok()).ok_or_else(|| anyhow::anyhow!("pass --token or set FLIGHTBOX_TOKEN"))?;
+        return flightbox::mcp::stdio_bridge(&url, &token).await;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -35,7 +46,6 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         None | Some("serve") => serve().await,
         Some("init") => init(&args[2..]),

@@ -1,0 +1,155 @@
+//! The MCP endpoint, driven the way MCP clients drive it: both protocol eras, real events.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use common::{TestApp, fixture};
+use serde_json::{Value, json};
+
+async fn rpc(t: &TestApp, token: Option<&str>, version: Option<&str>, msg: Value) -> (StatusCode, Value) {
+    let mut b = Request::post("/mcp").header("content-type", "application/json").header("accept", "application/json, text/event-stream");
+    if let Some(tok) = token {
+        b = b.header("authorization", format!("Bearer {tok}"));
+    }
+    if let Some(v) = version {
+        b = b.header("mcp-protocol-version", v);
+    }
+    let (s, _, body) = t.request(b.body(Body::from(msg.to_string())).unwrap()).await;
+    (s, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+fn text(v: &Value) -> String {
+    v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string()
+}
+
+async fn with_events() -> TestApp {
+    let t = TestApp::new();
+    t.store_pdb();
+    for f in ["exception", "nullref", "anr"] {
+        t.send_envelope(fixture(&format!("crashlab-mac/{f}.envelope"))).await;
+    }
+    t.drain().await;
+    t
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_lifecycle_and_tools() {
+    let t = with_events().await;
+    let tok = t.user_token.clone();
+    let tok = Some(tok.as_str());
+
+    let (s, v) = rpc(&t, tok, None, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}})).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["result"]["protocolVersion"], "2025-06-18", "a supported version is echoed");
+    assert_eq!(v["result"]["serverInfo"]["name"], "flightbox");
+    assert!(v["result"]["capabilities"]["tools"].is_object());
+    // An unknown version gets our newest legacy one.
+    let (_, v) = rpc(&t, tok, None, json!({"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "1999-01-01", "capabilities": {}}})).await;
+    assert_eq!(v["result"]["protocolVersion"], "2025-11-25");
+
+    // Notifications are accepted without a body.
+    let (s, _) = rpc(&t, tok, Some("2025-06-18"), json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), json!({"jsonrpc": "2.0", "id": 3, "method": "ping"})).await;
+    assert_eq!(v["result"], json!({}));
+
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})).await;
+    let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["list_projects", "get_project_overview", "list_issues", "get_issue", "get_event", "list_issue_events", "get_release_health", "update_issue"]);
+    assert!(v["result"].get("resultType").is_none(), "2026 fields stay out of legacy answers");
+
+    let call = |id: i64, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
+
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(5, "list_projects", json!({}))).await;
+    assert_eq!(text(&v), "Projects:\n- studio/my-game (my-game, platform unity)\n");
+
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(6, "list_issues", json!({"sort": "date"}))).await;
+    let out = text(&v);
+    assert!(out.starts_with("3 issue(s) in studio/my-game for `is:unresolved`"), "{out}");
+    assert!(out.contains("MY-GAME-1 [error, new] System.InvalidOperationException: Inventory owner is missing — 1 events, 1 players"), "{out}");
+
+    // get_issue: the stack trace has the Portable PDB's file and line, crashing frame first.
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(7, "get_issue", json!({"issue": "MY-GAME-1"}))).await;
+    assert_eq!(v["result"]["isError"], json!(false));
+    let out = text(&v);
+    assert!(out.starts_with("# MY-GAME-1: System.InvalidOperationException: Inventory owner is missing"), "{out}");
+    assert!(out.contains("### Exception System.InvalidOperationException: Inventory owner is missing"), "{out}");
+    assert!(out.contains("  0  [app] Inventory.CountItems at /crashlab/Assets/CrashLab/Inventory.cs:19  (Assembly-CSharp)\n"), "{out}");
+    assert!(out.contains("  2  [app] CrashLab.Update at /crashlab/Assets/CrashLab/CrashLab.cs:59"), "{out}");
+    assert!(out.contains("- os: "), "{out}");
+
+    // Tool errors are results the model can read, not protocol errors.
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(8, "get_issue", json!({"issue": "MY-GAME-99"}))).await;
+    assert_eq!(v["result"]["isError"], json!(true));
+    assert!(text(&v).contains("404"), "{v}");
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(9, "no_such_tool", json!({}))).await;
+    assert_eq!(v["error"]["code"], -32602);
+
+    // A write goes through the same API and scopes as the web UI.
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(10, "update_issue", json!({"issue": "MY-GAME-1", "status": "resolved"}))).await;
+    assert_eq!(text(&v), "MY-GAME-1 is now resolved.");
+    assert_eq!(t.query_str("SELECT status FROM issues WHERE short_id = 1"), "resolved");
+
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(11, "get_project_overview", json!({}))).await;
+    let out = text(&v);
+    assert!(out.contains("Events: 3") && out.contains("Unresolved issues: 2"), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn modern_revision() {
+    let t = with_events().await;
+    let tok = t.user_token.clone();
+    let tok = Some(tok.as_str());
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}});
+
+    let (s, v) = rpc(&t, tok, Some("2026-07-28"), json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}})).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["result"]["resultType"], "complete");
+    assert_eq!(v["result"]["supportedVersions"][0], "2026-07-28");
+    assert_eq!(v["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "flightbox");
+
+    let (_, v) = rpc(&t, tok, Some("2026-07-28"), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {"_meta": meta}})).await;
+    assert_eq!(v["result"]["resultType"], "complete");
+    assert!(v["result"]["ttlMs"].is_number() && v["result"]["cacheScope"].is_string());
+
+    let (_, v) = rpc(&t, tok, Some("2026-07-28"), json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"_meta": meta, "name": "get_issue", "arguments": {"issue": "MY-GAME-1"}}})).await;
+    assert_eq!(v["result"]["resultType"], "complete");
+    assert!(text(&v).contains("Inventory.cs:19"));
+
+    // The body must carry the version, and agree with the header.
+    let (s, v) = rpc(&t, tok, Some("2026-07-28"), json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}})).await;
+    assert_eq!((s, v["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!(-32602)));
+    let (s, v) = rpc(&t, tok, Some("2025-06-18"), json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {"_meta": meta}})).await;
+    assert_eq!((s, v["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!(-32020)));
+    let (s, v) = rpc(&t, tok, Some("2026-07-28"), json!({"jsonrpc": "2.0", "id": 6, "method": "nope", "params": {"_meta": meta}})).await;
+    assert_eq!((s, v["error"]["code"].clone()), (StatusCode::NOT_FOUND, json!(-32601)));
+    // Unknown versions are refused with the list of supported ones.
+    let (s, v) = rpc(&t, tok, Some("1900-01-01"), json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(v["error"]["code"], -32022);
+    assert_eq!(v["error"]["data"]["requested"], "1900-01-01");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transport_guards() {
+    let t = TestApp::new();
+    let (s, _) = rpc(&t, None, None, json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, v) = rpc(&t, Some("sntryu_not_a_token"), None, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_projects"}})).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["result"]["isError"], json!(true), "a bad token fails at the API, visibly");
+
+    let (s, _, _) = t.request(Request::get("/mcp").body(Body::empty()).unwrap()).await;
+    assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
+
+    let req = Request::post("/mcp")
+        .header("authorization", format!("Bearer {}", t.user_token))
+        .header("origin", "https://evil.example")
+        .header("host", "flightbox.test")
+        .body(Body::from(json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string()))
+        .unwrap();
+    assert_eq!(t.request(req).await.0, StatusCode::FORBIDDEN);
+}

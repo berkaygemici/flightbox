@@ -38,6 +38,9 @@ container: the engine Sentry itself uses, so a crash shows the same stack it wou
 - **Alerts** – new issue, regression, crash, frequency, crash-free drop; delivered to Discord,
   Slack, Microsoft Teams, Google Chat, Mattermost, Telegram, or your own server as a signed
   webhook in Sentry's format, with a delivery log and test sends ([docs/alerts.md](docs/alerts.md)).
+- **AI assistants (MCP)** – an MCP server at `/mcp` (and `flightbox mcp` over stdio): Claude
+  Code, Cursor, VS Code and other clients can search issues, read stack traces with file and line,
+  check release health and resolve issues ([docs/mcp.md](docs/mcp.md)).
 - **Privacy** – IPs, user names in paths (frames, modules, `Player.log`), machine names, sensitive
   keys and card numbers are scrubbed before storage; minidumps expire earlier than events.
 - **API** – Sentry-shaped JSON under `/api/0/` for everything above (issues search, events,

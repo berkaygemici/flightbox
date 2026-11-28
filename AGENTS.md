@@ -26,6 +26,7 @@ For native crashes add a Symbolicator (`docker run -p 3021:3021 -v $PWD/data/dif
 | `src/difs.rs`, `dotnet.rs` | Debug file store (Symbolicator's unified layout), PDB line tables |
 | `src/api/` | `/api/0/...`: sentry-cli endpoints (`difs`, `releases`), `issues`, `search`, `projects`, `users`, `alert_rules`, `tokens` |
 | `src/alerts.rs` | Alert rules: when they fire, the delivery log |
+| `src/mcp.rs` | MCP server (`/mcp`, both protocol eras) and the `flightbox mcp` stdio bridge; tools call the API in-process with the caller's token |
 | `src/notify.rs` | Alert channels: one pure payload builder per channel, signed webhooks, retries |
 | `src/ratelimit.rs`, `retention.rs`, `reprocess.rs` | As named |
 | `src/db.rs` | SQLite schema (append-only migrations in `SCHEMA`) and shared queries |

@@ -2464,3 +2464,63 @@ a.erow:hover {
   grid-template-columns: 1fr 1.4fr auto;
   gap: 8px;
 }
+
+/* ---- AI assistants (MCP) ---------------------------------------------------------------------- */
+
+.step {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 650;
+  color: #fff;
+  background: var(--ink);
+}
+.code-wrap {
+  position: relative;
+}
+.code {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 10px;
+  font: 12.5px/1.65 var(--mono);
+  color: #e4e4e7;
+  background: #18181b;
+  overflow-x: auto;
+  white-space: pre;
+}
+.code-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  color: #fff;
+  background: rgb(255 255 255 / 0.1);
+  box-shadow: none;
+}
+.code-copy:hover {
+  background: rgb(255 255 255 / 0.18);
+}
+.code-copy svg {
+  color: rgb(255 255 255 / 0.7);
+}
+.tools {
+  display: grid;
+  gap: 0;
+}
+.tool {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+.tool:last-child {
+  border-bottom: 0;
+}
+.tool code {
+  font-size: 12.5px;
+  color: var(--ink);
+}
