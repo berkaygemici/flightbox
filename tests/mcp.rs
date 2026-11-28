@@ -248,3 +248,42 @@ async fn diagnostics_tools() {
     let out = text(&call("list_alert_rules", json!({})).await);
     assert_eq!(out, "studio/my-game has no alert rules.");
 }
+
+/// The screenshot and scene hierarchy a real Unity player sent (crashlab, Sentry Unity 4.8.0,
+/// AttachScreenshot and AttachViewHierarchy on), with the exception fixture's event.
+fn exception_with_unity_attachments() -> Vec<u8> {
+    let raw = fixture("crashlab-mac/exception.envelope");
+    let mut out = raw.strip_suffix(b"\n").unwrap_or(&raw).to_vec();
+    for (name, ty, ct) in [("view-hierarchy.json", "event.view_hierarchy", "application/json"), ("screenshot.jpg", "event.attachment", "image/jpeg")] {
+        let bytes = fixture(&format!("crashlab-mac/{name}"));
+        out.extend_from_slice(format!("\n{{\"type\":\"attachment\",\"length\":{},\"filename\":\"{name}\",\"attachment_type\":\"{ty}\",\"content_type\":\"{ct}\"}}\n", bytes.len()).as_bytes());
+        out.extend_from_slice(&bytes);
+    }
+    out.push(b'\n');
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn screenshots_reach_the_model_as_images() {
+    let t = TestApp::new();
+    t.send_envelope(exception_with_unity_attachments()).await;
+    t.drain().await;
+    let tok = t.user_token.clone();
+    let call = |args: Value| {
+        let (t, tok) = (&t, tok.clone());
+        async move { rpc(t, Some(&tok), Some("2025-06-18"), json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_event_attachment", "arguments": args}})).await.1 }
+    };
+    let list = text(&call(json!({"issue": "MY-GAME-1"})).await);
+    assert!(list.contains("view-hierarchy.json (event.view_hierarchy, 471 bytes)"), "{list}");
+    let shot = list.lines().find(|l| l.contains("screenshot.jpg")).unwrap().split("- id ").nth(1).unwrap().split(':').next().unwrap().to_string();
+    let v = call(json!({"issue": "MY-GAME-1", "attachment": shot})).await;
+    assert_eq!(v["result"]["content"][1]["type"], "image");
+    assert_eq!(v["result"]["content"][1]["mimeType"], "image/jpeg");
+    use base64::Engine;
+    let decoded = base64::engine::general_purpose::STANDARD.decode(v["result"]["content"][1]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(decoded, fixture("crashlab-mac/screenshot.jpg"), "the image arrives byte for byte");
+    // The hierarchy is JSON text the model can read.
+    let vh = list.lines().find(|l| l.contains("view-hierarchy")).unwrap().split("- id ").nth(1).unwrap().split(':').next().unwrap().to_string();
+    let out = text(&call(json!({"issue": "MY-GAME-1", "attachment": vh})).await);
+    assert!(out.contains("\"Main Camera\""), "{out}");
+}

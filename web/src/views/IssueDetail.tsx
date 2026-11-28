@@ -13,6 +13,7 @@ import {
   Copy,
   Cpu,
   Download,
+  Eye,
   EyeOff,
   FileCode2,
   Gamepad2,
@@ -39,6 +40,7 @@ import { StackTrace } from '../components/StackTrace';
 import { toast } from '../components/Toasts';
 import { Empty, LevelMark, Loading, Menu, MenuItem, MenuLabel, MenuSep, Skeleton, Ticker, Tip } from '../components/ui';
 import { ActivityTab, AssignMenu, PriorityMark, PriorityMenu, initials } from '../components/Collab';
+import { AttachmentViewer, attachmentKind, type AttachmentRef } from '../components/AttachmentViewer';
 
 const shortRel = (v: string | undefined | null) => (v ? v.split('@').pop() : '');
 
@@ -428,6 +430,7 @@ function EventView({ issue, feedback }: { issue: Issue; feedback: Feedback[] }) 
   const which = query.get('event') ?? 'latest';
   const me = useMe();
   const [allFrames, setAllFrames] = useState(false);
+  const [viewing, setViewing] = useState<AttachmentRef | null>(null);
   const eventQ = useQuery({
     queryKey: ['event', org, issue.id, which],
     queryFn: () => api.get<Event>(`/organizations/${org}/issues/${issue.id}/events/${which}/`),
@@ -601,9 +604,16 @@ function EventView({ issue, feedback }: { issue: Issue; feedback: Feedback[] }) 
                 <span className="faint">{a.type.replace('event.', '')}</span>
                 <span className="faint num">{bytes(a.size)}</span>
                 {a.type !== 'event.minidump' || me.user.isAdmin ? (
-                  <a className="btn sm" href={`/api/0/projects/${org}/${slug}/events/${event.eventID}/attachments/${a.id}/`} download>
-                    <Download size={14} /> Download
-                  </a>
+                  <span className="att-acts">
+                    {attachmentKind(a) !== 'binary' && (
+                      <button className="btn sm" onClick={() => setViewing(a)}>
+                        <Eye size={14} /> View
+                      </button>
+                    )}
+                    <a className="btn sm ghost" href={`/api/0/projects/${org}/${slug}/events/${event.eventID}/attachments/${a.id}/`} download>
+                      <Download size={14} />
+                    </a>
+                  </span>
                 ) : (
                   <Tip label="Minidumps hold pieces of a player's memory">
                     <span className="faint att-lock">
@@ -616,6 +626,12 @@ function EventView({ issue, feedback }: { issue: Issue; feedback: Feedback[] }) 
           </ul>
         </Section>
       )}
+
+      <AttachmentViewer
+        attachment={viewing}
+        url={viewing ? `/api/0/projects/${org}/${slug}/events/${event.eventID}/attachments/${viewing.id}/` : ''}
+        onClose={() => setViewing(null)}
+      />
 
       {feedback.length > 0 && (
         <Section title="Player feedback" count={feedback.length}>
