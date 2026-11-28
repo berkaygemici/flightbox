@@ -11,12 +11,15 @@ import { Link, navigate, setQuery, useLocation } from '../lib/router';
 import { Sparkline } from '../components/charts';
 import { toast } from '../components/Toasts';
 import { Check, Empty, LevelMark, Menu, MenuItem, MenuLabel, MenuSep, Picker, Skeleton, Tabs, Ticker, Tip } from '../components/ui';
+import { AssignMenu, AssigneeAvatar, PriorityMark, PriorityMenu } from '../components/Collab';
+import { UserRound, Flag } from 'lucide-react';
 
 const TABS = [
   { key: 'unresolved', label: 'Unresolved', q: 'is:unresolved' },
   { key: 'crashes', label: 'Crashes', q: 'is:unresolved is:crash' },
   { key: 'new', label: 'New', q: 'is:new' },
   { key: 'regressed', label: 'Regressed', q: 'is:regressed' },
+  { key: 'mine', label: 'Assigned to me', q: 'is:unresolved assigned:me' },
   { key: 'ignored', label: 'Ignored', q: 'is:ignored' },
   { key: 'resolved', label: 'Resolved', q: 'is:resolved' },
   { key: 'all', label: 'All', q: '' },
@@ -354,6 +357,24 @@ export function Issues() {
                 </div>
               ))}
             </Menu>
+            <AssignMenu
+              current={null}
+              onAssign={(v, label) => void apply([...selected], { body: { assignedTo: v }, done: v ? `Assigned to ${label}` : 'Unassigned' })}
+              trigger={
+                <button className="bulk-btn">
+                  <UserRound size={14} /> Assign
+                </button>
+              }
+            />
+            <PriorityMenu
+              current={undefined}
+              onChange={(p) => void apply([...selected], { body: { priority: p }, done: `Priority set to ${p}` })}
+              trigger={
+                <button className="bulk-btn">
+                  <Flag size={14} /> Priority
+                </button>
+              }
+            />
             <Tip label={selected.size < 2 ? 'Select two or more issues to merge' : 'Merge into one issue'}>
               <span>
                 <button className="bulk-btn" disabled={selected.size < 2} onClick={() => void merge([...selected])}>
@@ -429,6 +450,7 @@ function IssueRow({
           {title.type && title.value && <span className="i-value">{title.value}</span>}
         </span>
         <span className="i-meta">
+          <PriorityMark priority={i.priority} />
           <span className="mono i-short">{i.shortId}</span>
           {i.isCrash && <span className="badge crash">Crash</span>}
           {i.substatus === 'regressed' && <span className="badge regressed">Regressed</span>}
@@ -457,8 +479,13 @@ function IssueRow({
         <span className="seen-last" title={new Date(i.lastSeen).toLocaleString()}>
           {ago(i.lastSeen, now)}
         </span>
+        {i.assignedTo && (
+          <span className="seen-assignee">
+            <AssigneeAvatar actor={i.assignedTo} size={18} />
+          </span>
+        )}
         <span className="seen-first" title={new Date(i.firstSeen).toLocaleString()}>
-          {ago(i.firstSeen, now).replace(' ago', '')} old
+          {ago(i.firstSeen, now) === 'just now' ? 'new' : `${ago(i.firstSeen, now).replace(' ago', '')} old`}
         </span>
         <span className="row-actions">
           <Tip label={i.status === 'unresolved' ? 'Resolve' : 'Reopen'} kbd={i.status === 'unresolved' ? 'r' : 'u'}>
@@ -514,6 +541,7 @@ function EmptyList({ tab, search }: { tab: string; search: string }) {
     crashes: ['No crashes', 'No unresolved native crashes or fatal errors in this range.'],
     new: ['No new issues', 'Issues seen for the first time show up here.'],
     regressed: ['No regressions', 'Resolved issues that come back show up here.'],
+    mine: ['Nothing on your plate', 'Unresolved issues assigned to you show up here. Assign one from its page or from the list.'],
     ignored: ['Nothing ignored', 'Ignored issues wait here until they escalate or their time runs out.'],
     resolved: ['Nothing resolved yet', 'Resolved issues stay here; if one comes back it reopens as a regression.'],
     all: ['No issues', 'Point the game’s DSN at this server to start collecting.'],

@@ -38,6 +38,7 @@ import { TimeChart } from '../components/charts';
 import { StackTrace } from '../components/StackTrace';
 import { toast } from '../components/Toasts';
 import { Empty, LevelMark, Loading, Menu, MenuItem, MenuLabel, MenuSep, Skeleton, Ticker, Tip } from '../components/ui';
+import { ActivityTab, AssignMenu, PriorityMark, PriorityMenu, initials } from '../components/Collab';
 
 const shortRel = (v: string | undefined | null) => (v ? v.split('@').pop() : '');
 
@@ -92,6 +93,20 @@ export function IssueDetail({ id, tab }: { id: string; tab: string }) {
       toast(e instanceof Error ? e.message : String(e), { tone: 'error' });
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** Assignment and priority: applied, then the issue refreshed. */
+  async function quick(body: Record<string, unknown>, done: string) {
+    if (!issue) return;
+    try {
+      const updated = await api.put<Partial<Issue>>(`/organizations/${org}/issues/${issue.id}/`, body);
+      qc.setQueryData<Issue>(issueKey, (old) => (old ? { ...old, ...updated } : old));
+      toast(done);
+      void qc.invalidateQueries({ queryKey: issueKey });
+      void qc.invalidateQueries({ queryKey: ['issues', apiBase] });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), { tone: 'error' });
     }
   }
 
@@ -177,6 +192,26 @@ export function IssueDetail({ id, tab }: { id: string; tab: string }) {
           )}
         </div>
         <div className="dactions">
+          <PriorityMenu
+            current={issue.priority}
+            onChange={(p) => void quick({ priority: p }, `Priority set to ${p}`)}
+            trigger={
+              <button className="btn prio-btn" aria-label="Priority">
+                <PriorityMark priority={issue.priority} />
+                <span className="cap">{issue.priority}</span>
+              </button>
+            }
+          />
+          <AssignMenu
+            current={issue.assignedTo}
+            onAssign={(v, label) => void quick({ assignedTo: v }, v ? `Assigned to ${label}` : 'Unassigned')}
+            trigger={
+              <button className="btn assign-btn" aria-label="Assignee">
+                {issue.assignedTo ? <span className="assignee sm">{initials(issue.assignedTo.name)}</span> : <span className="assignee sm empty">?</span>}
+                <span>{issue.assignedTo ? issue.assignedTo.name : 'Assign'}</span>
+              </button>
+            }
+          />
           <AnimatePresence mode="popLayout" initial={false}>
             {issue.status === 'unresolved' ? (
               <motion.div key="open" className="dactions-row" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 4 }}>
@@ -241,6 +276,7 @@ export function IssueDetail({ id, tab }: { id: string; tab: string }) {
           { k: 'details', label: 'Details', href: `${base}/issues/${issue.id}${location.search}` },
           { k: 'events', label: 'Events', count: Number(issue.count), href: `${base}/issues/${issue.id}/events` },
           { k: 'feedback', label: 'Feedback', count: feedback.length, href: `${base}/issues/${issue.id}/feedback` },
+          { k: 'activity', label: 'Activity', count: issue.numComments ?? 0, href: `${base}/issues/${issue.id}/activity` },
         ].map((t) => (
           <Link key={t.k} href={t.href} replace className={`dtab ${tab === t.k ? 'on' : ''}`}>
             {t.label}
@@ -254,6 +290,8 @@ export function IssueDetail({ id, tab }: { id: string; tab: string }) {
         <IssueEvents issue={issue} />
       ) : tab === 'feedback' ? (
         <FeedbackList items={feedback} issue={issue} />
+      ) : tab === 'activity' ? (
+        <ActivityTab issueId={issue.id} activity={issue.activity ?? []} />
       ) : (
         <div className="dlayout">
           <div className="dmain">

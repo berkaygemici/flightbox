@@ -31,6 +31,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/0/organizations/{org}/issues/{issue}/tags/{key}/values/", get(issue_tag_values))
         .route("/api/0/organizations/{org}/issues/{issue}/hashes/", get(issue_hashes))
         .route("/api/0/organizations/{org}/issues/{issue}/user-feedback/", get(issue_feedback))
+        .route("/api/0/organizations/{org}/issues/{issue}/comments/", get(list_notes).post(create_note))
+        .route("/api/0/organizations/{org}/issues/{issue}/notes/", get(list_notes).post(create_note))
+        .route("/api/0/organizations/{org}/issues/{issue}/comments/{note}/", axum::routing::put(update_note).delete(delete_note))
+        .route("/api/0/organizations/{org}/issues/{issue}/notes/{note}/", axum::routing::put(update_note).delete(delete_note))
         .route("/api/0/projects/{org}/{project}/events/{event}/", get(project_event))
         .route("/api/0/projects/{org}/{project}/events/{event}/attachments/", get(event_attachments))
         .route("/api/0/projects/{org}/{project}/events/{event}/attachments/{id}/", get(attachment_download))
@@ -43,7 +47,35 @@ pub fn router() -> Router<AppState> {
 
 const ISSUE_COLS: &str = "i.id, i.short_id, i.title, i.culprit, i.level, i.type, i.platform, i.metadata, i.status, i.substatus,
     i.resolution, i.resolved_in_release, i.resolved_at, i.ignore_until, i.ignore_count, i.ignore_window, i.ignore_user_count,
-    i.first_seen, i.last_seen, i.times_seen, i.users_seen, i.first_release, i.last_release, i.is_crash, i.grouping, i.project_id";
+    i.first_seen, i.last_seen, i.times_seen, i.users_seen, i.first_release, i.last_release, i.is_crash, i.grouping, i.project_id,
+    i.assignee_id, i.priority";
+
+/// An issue's priority when nobody set one: crashes and fatal events high, errors medium, the
+/// rest low. Used in JSON and in `issue.priority:` searches alike.
+pub const DEFAULT_PRIORITY_SQL: &str =
+    "COALESCE(i.priority, CASE WHEN i.is_crash = 1 OR i.level = 'fatal' THEN 'high' WHEN i.level = 'error' THEN 'medium' ELSE 'low' END)";
+
+fn default_priority(level: &str, is_crash: bool) -> &'static str {
+    if is_crash || level == "fatal" {
+        "high"
+    } else if level == "error" {
+        "medium"
+    } else {
+        "low"
+    }
+}
+
+/// An assignee as Sentry's ActorSerializer shows one: `{type, id, name, email}`.
+fn actor_json(c: &Connection, user_id: Option<i64>) -> rusqlite::Result<Value> {
+    let Some(uid) = user_id else { return Ok(Value::Null) };
+    Ok(c.query_row("SELECT name, email FROM users WHERE id = ?", [uid], |r| {
+        let email: String = r.get(1)?;
+        let name: Option<String> = r.get(0)?;
+        Ok(json!({"type": "user", "id": uid.to_string(), "name": name.filter(|n| !n.is_empty()).unwrap_or_else(|| email.clone()), "email": email}))
+    })
+    .optional()?
+    .unwrap_or(Value::Null))
+}
 
 fn issue_json(c: &Connection, p: &ProjectRow, r: &rusqlite::Row, stats_period: &str) -> rusqlite::Result<Value> {
     let id: i64 = r.get(0)?;
@@ -70,6 +102,11 @@ fn issue_json(c: &Connection, p: &ProjectRow, r: &rusqlite::Row, stats_period: &
         }
     }
     let stats = issue_stats(c, id, stats_period)?;
+    let level: String = r.get(4)?;
+    let is_crash = r.get::<_, i64>(23)? == 1;
+    let priority = r.get::<_, Option<String>>(27)?.unwrap_or_else(|| default_priority(&level, is_crash).to_string());
+    let assigned = actor_json(c, r.get(26)?)?;
+    let comments: i64 = c.query_row("SELECT COUNT(*) FROM issue_activity WHERE issue_id = ? AND type = 'note'", [id], |r| r.get(0))?;
     Ok(json!({
         "id": id.to_string(),
         "shortId": short_id(&p.slug, r.get(1)?),
@@ -98,9 +135,10 @@ fn issue_json(c: &Connection, p: &ProjectRow, r: &rusqlite::Row, stats_period: &
         "hasSeen": false,
         "isBookmarked": false,
         "isSubscribed": false,
-        "assignedTo": null,
+        "assignedTo": assigned,
+        "priority": priority,
         "annotations": [],
-        "numComments": 0,
+        "numComments": comments,
     }))
 }
 
@@ -237,7 +275,7 @@ async fn list_project_issues(
     };
     let sort = q.sort.clone().unwrap_or_else(|| "date".into());
     let gsp = q.group_stats_period.clone().unwrap_or_else(|| "24h".into());
-    let query = q.query.clone();
+    let query = with_me(q.query.clone(), caller.token.user_id);
     let p2 = p.clone();
     let (items, more) = app
         .db
@@ -361,6 +399,9 @@ fn tags_summary(c: &Connection, issue_id: i64, top: i64) -> rusqlite::Result<Val
 pub enum Change {
     Status { status: String, details: Value, substatus: Option<String> },
     Merge,
+    /// `assignedTo`: `user:<id>`, a user id, an email or a name; empty or null unassigns.
+    Assign(Option<String>),
+    Priority(String),
 }
 
 fn parse_change(body: &Value) -> Result<Vec<Change>, ApiError> {
@@ -375,7 +416,47 @@ fn parse_change(body: &Value) -> Result<Vec<Change>, ApiError> {
             substatus: body.get("substatus").and_then(Value::as_str).map(str::to_string),
         });
     }
+    if let Some(a) = body.get("assignedTo") {
+        let who = match a {
+            Value::Null => None,
+            Value::String(s) if s.trim().is_empty() => None,
+            Value::String(s) => Some(s.trim().to_string()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => return Err(ApiError::bad_request("assignedTo must be a string")),
+        };
+        out.push(Change::Assign(who));
+    }
+    if let Some(p) = body.get("priority") {
+        match p.as_str() {
+            Some(v @ ("high" | "medium" | "low")) => out.push(Change::Priority(v.to_string())),
+            _ => return Err(ApiError::bad_request("priority must be high, medium or low")),
+        }
+    }
     Ok(out)
+}
+
+/// `assigned:me` and `assigned_to:me` name the caller; search knows users only by id.
+fn with_me(query: Option<String>, me: Option<i64>) -> Option<String> {
+    let me = me.map(|id| format!("user:{id}")).unwrap_or_else(|| "none".into());
+    query.map(|q| q.split_whitespace().map(|t| match t {
+        "assigned:me" | "assigned_to:me" | "!assigned:me" | "!assigned_to:me" => t.replace("me", &me),
+        _ => t.to_string(),
+    }).collect::<Vec<_>>().join(" "))
+}
+
+/// Finds the user an `assignedTo` value names, as Sentry's Actor parsing accepts it
+/// (src/sentry/api/helpers/group_index/update.py, handle_assigned_to).
+fn resolve_assignee(c: &Connection, who: &str) -> Result<i64, ApiError> {
+    if who.starts_with("team:") {
+        return Err(ApiError::bad_request("Assigning to teams is not supported; assign a member."));
+    }
+    let raw = who.strip_prefix("user:").unwrap_or(who);
+    let found: Option<i64> = if let Ok(id) = raw.parse::<i64>() {
+        c.query_row("SELECT id FROM users WHERE id = ?", [id], |r| r.get(0)).optional()?
+    } else {
+        c.query_row("SELECT id FROM users WHERE lower(email) = lower(?1) OR lower(name) = lower(?1) ORDER BY id LIMIT 1", [raw], |r| r.get(0)).optional()?
+    };
+    found.ok_or_else(|| ApiError::bad_request(format!("No member {who}")))
 }
 
 fn apply_status(c: &Connection, p: &ProjectRow, id: i64, status: &str, details: &Value, substatus: Option<&str>, user: Option<i64>) -> Result<(), ApiError> {
@@ -509,6 +590,38 @@ fn apply_changes(c: &mut Connection, p: &ProjectRow, ids: &[i64], changes: &[Cha
                 result["status"] = json!(if status == "resolvedInNextRelease" { "resolved" } else { status.as_str() });
                 result["statusDetails"] = details.clone();
             }
+            Change::Assign(who) => {
+                let target = match who {
+                    Some(w) => Some(resolve_assignee(c, w)?),
+                    None => None,
+                };
+                let tx = c.transaction()?;
+                for id in &ids {
+                    let current: Option<i64> = tx.query_row("SELECT assignee_id FROM issues WHERE id = ?", [id], |r| r.get(0))?;
+                    if current == target {
+                        continue;
+                    }
+                    tx.execute("UPDATE issues SET assignee_id = ? WHERE id = ?", params![target, id])?;
+                    match target {
+                        Some(uid) => {
+                            let a = actor_json(&tx, Some(uid))?;
+                            add_activity(&tx, *id, "assigned", json!({"assignee": uid.to_string(), "assigneeType": "user", "assigneeEmail": a["email"], "assigneeName": a["name"]}), user)?;
+                        }
+                        None => add_activity(&tx, *id, "unassigned", json!({}), user)?,
+                    }
+                }
+                result["assignedTo"] = actor_json(&tx, target)?;
+                tx.commit()?;
+            }
+            Change::Priority(pr) => {
+                let tx = c.transaction()?;
+                for id in &ids {
+                    tx.execute("UPDATE issues SET priority = ? WHERE id = ?", params![pr, id])?;
+                    add_activity(&tx, *id, "set_priority", json!({"priority": pr, "reason": "manual"}), user)?;
+                }
+                tx.commit()?;
+                result["priority"] = json!(pr);
+            }
         }
     }
     Ok(result)
@@ -526,7 +639,7 @@ async fn bulk_update(
     let p = project(&app, &caller, &org, &slug).await?;
     let changes = parse_change(&body)?;
     let explicit: Vec<i64> = query_values(&raw, "id").iter().filter_map(|i| i.parse().ok()).collect();
-    let query = q.query.clone();
+    let query = with_me(q.query.clone(), caller.token.user_id);
     let user = caller.token.user_id;
     let v = app
         .db
@@ -1090,4 +1203,110 @@ mod tests {
     fn iso_null() {
         assert_eq!(iso_opt(None), Value::Null);
     }
+}
+
+// ---- Comments (Sentry's group notes: src/sentry/issues/endpoints/group_notes.py) ---------------
+
+fn note_json(r: &rusqlite::Row) -> rusqlite::Result<Value> {
+    let data = serde_json::from_str::<Value>(&r.get::<_, String>(1)?).unwrap_or(json!({}));
+    let user = match r.get::<_, Option<i64>>(3)? {
+        Some(uid) => json!({"id": uid.to_string(), "name": r.get::<_, Option<String>>(4)?, "email": r.get::<_, Option<String>>(5)?}),
+        None => Value::Null,
+    };
+    Ok(json!({"id": r.get::<_, i64>(0)?.to_string(), "type": "note", "data": {"text": data["text"]}, "user": user, "dateCreated": iso(r.get(2)?)}))
+}
+
+const NOTE_COLS: &str = "a.id, a.data, a.created_at, a.user_id, u.name, u.email FROM issue_activity a LEFT JOIN users u ON u.id = a.user_id";
+
+async fn list_notes(State(app): State<AppState>, caller: Caller, Path((org, issue)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
+    caller.require("event:read")?;
+    let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
+    let v = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(&format!("SELECT {NOTE_COLS} WHERE a.issue_id = ? AND a.type = 'note' ORDER BY a.created_at DESC, a.id DESC"))?;
+            Ok(st.query_map([id], note_json)?.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    Ok(Json(Value::Array(v)))
+}
+
+fn note_text(body: &Value) -> Result<String, ApiError> {
+    let text = body.get("text").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if text.is_empty() {
+        return Err(ApiError::bad_request("text: This field is required."));
+    }
+    if text.chars().count() > 10_000 {
+        return Err(ApiError::bad_request("text: at most 10000 characters"));
+    }
+    Ok(text.to_string())
+}
+
+async fn create_note(State(app): State<AppState>, caller: Caller, Path((org, issue)): Path<(String, String)>, Json(body): Json<Value>) -> Result<Response, ApiError> {
+    caller.require("event:read")?;
+    let user = caller.token.user_id.ok_or_else(|| ApiError::forbidden("comments need a user; organization tokens cannot post them"))?;
+    let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
+    let text = note_text(&body)?;
+    let v = app
+        .db
+        .call(move |c| {
+            // Sentry refuses an identical comment from the same person ("You have already posted
+            // that comment."); a repeated click must not post twice.
+            let dup: Option<i64> = c
+                .query_row(
+                    "SELECT 1 FROM issue_activity WHERE issue_id = ? AND type = 'note' AND user_id = ? AND json_extract(data, '$.text') = ? LIMIT 1",
+                    params![id, user, text],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if dup.is_some() {
+                return Ok(Err(ApiError::bad_request("You have already posted that comment.")));
+            }
+            add_activity(c, id, "note", json!({"text": text}), Some(user))?;
+            let nid = c.last_insert_rowid();
+            Ok(Ok(c.query_row(&format!("SELECT {NOTE_COLS} WHERE a.id = ?"), [nid], note_json)?))
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+/// A comment may be changed or removed by its author; admins may remove any.
+async fn note_owner_check(app: &AppState, caller: &Caller, issue_id: i64, note: i64, deleting: bool) -> Result<(), ApiError> {
+    let owner: Option<Option<i64>> = app
+        .db
+        .call(move |c| Ok(c.query_row("SELECT user_id FROM issue_activity WHERE id = ? AND issue_id = ? AND type = 'note'", params![note, issue_id], |r| r.get(0)).optional()?))
+        .await?;
+    let Some(owner) = owner else { return Err(ApiError::not_found("comment not found")) };
+    let admin = caller.token.has_scope("event:admin") || caller.token.has_scope("org:admin");
+    if owner == caller.token.user_id || (deleting && admin) {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("only the author can change this comment"))
+    }
+}
+
+async fn update_note(
+    State(app): State<AppState>,
+    caller: Caller,
+    Path((org, issue, note)): Path<(String, String, i64)>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
+    note_owner_check(&app, &caller, id, note, false).await?;
+    let text = note_text(&body)?;
+    let v = app
+        .db
+        .call(move |c| {
+            c.execute("UPDATE issue_activity SET data = ? WHERE id = ?", params![json!({"text": text}).to_string(), note])?;
+            Ok(c.query_row(&format!("SELECT {NOTE_COLS} WHERE a.id = ?"), [note], note_json)?)
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+async fn delete_note(State(app): State<AppState>, caller: Caller, Path((org, issue, note)): Path<(String, String, i64)>) -> Result<Response, ApiError> {
+    let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
+    note_owner_check(&app, &caller, id, note, true).await?;
+    app.db.call(move |c| Ok(c.execute("DELETE FROM issue_activity WHERE id = ?", [note])?)).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }

@@ -40,6 +40,7 @@ export function bulkUpdate(apiBase: string, ids: string[], body: Record<string, 
 export function stillMatches(tab: string, status: string): boolean {
   switch (tab) {
     case 'unresolved':
+    case 'mine':
     case 'crashes':
     case 'new':
     case 'regressed':

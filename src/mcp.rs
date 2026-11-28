@@ -303,13 +303,21 @@ fn tools() -> Vec<Value> {
             "annotations": read,
         }),
         json!({
-            "name": "update_issue", "title": "Resolve, ignore or reopen an issue",
-            "description": "Changes an issue's status. resolved_next_release resolves it once a newer release appears; ignored stays ignored until it escalates.",
+            "name": "update_issue", "title": "Update an issue",
+            "description": "Changes an issue: status (resolved_next_release resolves it once a newer release appears; ignored stays ignored until it escalates), assignee (an email, a name, \"me\" or \"none\") and priority. Pass only what should change.",
             "inputSchema": {"type": "object", "properties": {
                 "issue": issue, "project": project,
                 "status": {"type": "string", "enum": ["resolved", "resolved_next_release", "ignored", "unresolved"]},
-            }, "required": ["issue", "status"]},
+                "assignee": {"type": "string", "description": "Email or name of a member, \"me\", or \"none\" to unassign."},
+                "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+            }, "required": ["issue"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+        }),
+        json!({
+            "name": "add_issue_comment", "title": "Comment on an issue",
+            "description": "Adds a comment to an issue's activity, visible to the whole team: findings, a root cause, the fix's commit. Never post secrets.",
+            "inputSchema": {"type": "object", "properties": {"issue": issue, "project": project, "text": {"type": "string"}}, "required": ["issue", "text"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
         }),
     ]
 }
@@ -675,19 +683,51 @@ async fn call_text_tool(ctx: &Ctx<'_>, name: &str, args: &Value) -> Result<Strin
             Ok(out)
         }
         "update_issue" => {
-            let (org, _) = ctx.project(project_arg).await?;
-            let id = arg(args, "issue").ok_or("issue is required")?;
-            let body = match arg(args, "status") {
-                Some("resolved") => json!({"status": "resolved"}),
-                Some("resolved_next_release") => json!({"status": "resolvedInNextRelease"}),
-                Some("ignored") => json!({"status": "ignored", "substatus": "archived_until_escalating"}),
-                Some("unresolved") => json!({"status": "unresolved"}),
-                other => return Err(format!("status must be resolved, resolved_next_release, ignored or unresolved, not {other:?}")),
-            };
-            let issue = ctx.get(&format!("/api/0/organizations/{org}/issues/{}/", enc(id))).await?;
-            let iid = issue["id"].as_str().unwrap_or(id);
+            let (org, issue) = resolve_issue(ctx, args).await?;
+            let iid = issue["id"].as_str().unwrap_or("").to_string();
+            let mut body = json!({});
+            match arg(args, "status") {
+                None => {}
+                Some("resolved") => body["status"] = json!("resolved"),
+                Some("resolved_next_release") => body["status"] = json!("resolvedInNextRelease"),
+                Some("ignored") => {
+                    body["status"] = json!("ignored");
+                    body["substatus"] = json!("archived_until_escalating");
+                }
+                Some("unresolved") => body["status"] = json!("unresolved"),
+                Some(other) => return Err(format!("status must be resolved, resolved_next_release, ignored or unresolved, not {other}")),
+            }
+            if let Some(a) = arg(args, "assignee") {
+                body["assignedTo"] = match a {
+                    "none" | "nobody" => json!(""),
+                    "me" => {
+                        let me = ctx.get("/api/0/users/me/").await.map_err(|_| "\"me\" needs a personal token".to_string())?;
+                        json!(format!("user:{}", me["user"]["id"].as_str().unwrap_or("")))
+                    }
+                    other => json!(other),
+                };
+            }
+            if let Some(p) = arg(args, "priority") {
+                body["priority"] = json!(p);
+            }
+            if body.as_object().is_some_and(|o| o.is_empty()) {
+                return Err("Nothing to change: pass status, assignee or priority.".into());
+            }
             let after = ctx.api(Method::PUT, &format!("/api/0/organizations/{org}/issues/{iid}/"), Some(body)).await?;
-            Ok(format!("{} is now {}{}.", issue["shortId"].as_str().unwrap_or(id), after["status"].as_str().unwrap_or("?"), after["substatus"].as_str().map(|s| format!(" ({s})")).unwrap_or_default()))
+            Ok(format!(
+                "{} is now {}{}, priority {}, {}.",
+                issue["shortId"].as_str().unwrap_or(""),
+                after["status"].as_str().unwrap_or("?"),
+                after["substatus"].as_str().map(|s| format!(" ({s})")).unwrap_or_default(),
+                after["priority"].as_str().unwrap_or("?"),
+                after["assignedTo"]["name"].as_str().map(|n| format!("assigned to {n}")).unwrap_or_else(|| "unassigned".into()),
+            ))
+        }
+        "add_issue_comment" => {
+            let (org, issue) = resolve_issue(ctx, args).await?;
+            let text = arg(args, "text").ok_or("text is required")?;
+            let note = ctx.api(Method::POST, &format!("/api/0/organizations/{org}/issues/{}/comments/", issue["id"].as_str().unwrap_or("")), Some(json!({"text": text}))).await?;
+            Ok(format!("Comment {} added to {}.", note["id"].as_str().unwrap_or("?"), issue["shortId"].as_str().unwrap_or("")))
         }
         _ => Err(format!("Unknown tool {name}")),
     }
@@ -757,6 +797,14 @@ fn issue_text(i: &Value) -> String {
         _ => "?".into(),
     };
     out += &format!("- Status: {status}\n- Level: {}{}\n", i["level"].as_str().unwrap_or(""), if i["isCrash"].as_bool() == Some(true) { " (crash)" } else { "" });
+    out += &format!(
+        "- Priority: {}\n- Assignee: {}\n",
+        i["priority"].as_str().unwrap_or("?"),
+        i["assignedTo"]["name"].as_str().map(|n| format!("{n} ({})", i["assignedTo"]["email"].as_str().unwrap_or(""))).unwrap_or_else(|| "nobody".into())
+    );
+    if let Some(n) = i["numComments"].as_i64().filter(|n| *n > 0) {
+        out += &format!("- Comments: {n} (get_issue_activity)\n");
+    }
     if let Some(c) = i["culprit"].as_str().filter(|c| !c.is_empty()) {
         out += &format!("- Culprit: {c}\n");
     }

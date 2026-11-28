@@ -371,6 +371,12 @@ CREATE TABLE alert_deliveries (
 );
 CREATE INDEX alert_deliveries_by_rule ON alert_deliveries (rule_id, id);
 "#,
+    // v4: assignment and manual priority (Sentry's GroupAssignee and Group.priority).
+    r#"
+ALTER TABLE issues ADD COLUMN assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE issues ADD COLUMN priority TEXT;
+CREATE INDEX issues_by_assignee ON issues (assignee_id);
+"#,
 ];
 
 #[derive(Clone)]

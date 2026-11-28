@@ -173,12 +173,42 @@ pub fn compile(tokens: &[Token], now: i64, latest_release: Option<&str>) -> Resu
                     "ongoing" => "i.status = 'unresolved' AND i.substatus = 'ongoing'",
                     "escalating" => "i.status = 'unresolved' AND i.substatus = 'escalating'",
                     "crash" | "fatal" => "i.is_crash = 1",
-                    "unassigned" | "for_review" | "linked" | "unlinked" | "bookmarked" => continue,
+                    "assigned" => "i.assignee_id IS NOT NULL",
+                    "unassigned" => "i.assignee_id IS NULL",
+                    "for_review" | "linked" | "unlinked" | "bookmarked" => continue,
                     other => return Err(format!("unsupported is:{other}")),
                 };
                 c.push(t.negated, clause.into(), vec![]);
             }
             "level" => c.push(t.negated, "i.level = ?".into(), vec![v.to_lowercase().into()]),
+            // `assigned:me` is rewritten to `assigned:user:<id>` by the caller, which knows who "me" is.
+            "assigned" | "assigned_to" => match v {
+                "none" | "[none]" => c.push(t.negated, "i.assignee_id IS NULL".into(), vec![]),
+                _ => {
+                    let raw = v.strip_prefix("user:").unwrap_or(v);
+                    match raw.parse::<i64>() {
+                        Ok(id) => c.push(t.negated, "i.assignee_id = ?".into(), vec![id.into()]),
+                        Err(_) => c.push(
+                            t.negated,
+                            // Plain `?`s: numbered ones would clash with the other clauses' parameters.
+                            "i.assignee_id = (SELECT id FROM users WHERE lower(email) = lower(?) OR lower(name) = lower(?) ORDER BY id LIMIT 1)".into(),
+                            vec![raw.to_string().into(), raw.to_string().into()],
+                        ),
+                    }
+                }
+            },
+            "issue.priority" | "priority" => {
+                let values: Vec<String> = v.trim_matches(['[', ']']).split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect();
+                if values.iter().any(|x| !matches!(x.as_str(), "high" | "medium" | "low")) {
+                    return Err(format!("priority is high, medium or low, not {v}"));
+                }
+                let marks = vec!["?"; values.len()].join(", ");
+                c.push(
+                    t.negated,
+                    format!("{} IN ({marks})", crate::api::issues::DEFAULT_PRIORITY_SQL),
+                    values.into_iter().map(Into::into).collect(),
+                );
+            }
             "firstRelease" | "first_release" => c.push(t.negated, "i.first_release = ?".into(), vec![v.to_string().into()]),
             "age" | "firstSeen" | "first_seen" | "lastSeen" | "last_seen" => {
                 let secs = relative_secs(v).ok_or_else(|| format!("bad duration {v}"))?;

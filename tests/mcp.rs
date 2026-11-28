@@ -62,7 +62,7 @@ async fn legacy_lifecycle_and_tools() {
         vec![
             "list_projects", "get_project_overview", "list_issues", "get_issue", "get_event", "list_issue_events", "get_release_health",
             "get_issue_tag_values", "get_issue_chart", "get_issue_activity", "find_related_issues", "get_event_attachment", "get_usage",
-            "list_alert_rules", "update_issue"
+            "list_alert_rules", "update_issue", "add_issue_comment"
         ]
     );
     assert!(v["result"].get("resultType").is_none(), "2026 fields stay out of legacy answers");
@@ -96,7 +96,16 @@ async fn legacy_lifecycle_and_tools() {
 
     // A write goes through the same API and scopes as the web UI.
     let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(10, "update_issue", json!({"issue": "MY-GAME-1", "status": "resolved"}))).await;
-    assert_eq!(text(&v), "MY-GAME-1 is now resolved.");
+    assert_eq!(text(&v), "MY-GAME-1 is now resolved, priority medium, unassigned.");
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(12, "update_issue", json!({"issue": "MY-GAME-2", "assignee": "me", "priority": "high"}))).await;
+    assert_eq!(text(&v), "MY-GAME-2 is now unresolved (new), priority high, assigned to dev.");
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(13, "add_issue_comment", json!({"issue": "MY-GAME-2", "text": "Root cause: Inventory.NullRef reads a destroyed owner."}))).await;
+    assert!(text(&v).starts_with("Comment "), "{v}");
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(14, "get_issue", json!({"issue": "MY-GAME-2"}))).await;
+    let out = text(&v);
+    assert!(out.contains("- Priority: high\n- Assignee: dev (dev@example.com)\n- Comments: 1"), "{out}");
+    let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(15, "get_issue_activity", json!({"issue": "MY-GAME-2"}))).await;
+    assert!(text(&v).contains("note by dev: Root cause: Inventory.NullRef reads a destroyed owner."), "{}", text(&v));
     assert_eq!(t.query_str("SELECT status FROM issues WHERE short_id = 1"), "resolved");
 
     let (_, v) = rpc(&t, tok, Some("2025-06-18"), call(11, "get_project_overview", json!({}))).await;
