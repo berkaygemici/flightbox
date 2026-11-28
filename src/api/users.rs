@@ -85,6 +85,12 @@ async fn login(State(app): State<AppState>, headers: HeaderMap, Json(body): Json
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;
         return Err(ApiError::unauthorized("Invalid email or password"));
     };
+    session_response(&app, &headers, user_id, is_admin, json!({})).await
+}
+
+/// Starts a browser session for a user: a session token in an HttpOnly cookie, and the user in
+/// the body (merged into `extra`). Shared by login and first-run setup.
+pub(crate) async fn session_response(app: &AppState, headers: &HeaderMap, user_id: i64, is_admin: bool, mut extra: Value) -> Result<Response, ApiError> {
     let token = format!("sntrysess_{}", random_hex(32));
     let expires = now_s() + SESSION_DAYS * 86400;
     let (t2, scopes) = (token.clone(), scopes_for(is_admin));
@@ -98,13 +104,14 @@ async fn login(State(app): State<AppState>, headers: HeaderMap, Json(body): Json
             Ok(c.query_row(&format!("SELECT {USER_COLS} FROM users WHERE id = ?"), [user_id], user_json)?)
         })
         .await?;
-    let secure = base_url(&app, &headers).starts_with("https://");
+    let secure = base_url(app, headers).starts_with("https://");
     let cookie = format!(
         "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
         SESSION_DAYS * 86400,
         if secure { "; Secure" } else { "" }
     );
-    let mut resp = Json(json!({"user": user})).into_response();
+    extra["user"] = user;
+    let mut resp = Json(extra).into_response();
     resp.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).map_err(anyhow::Error::from)?);
     Ok(resp)
 }

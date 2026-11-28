@@ -9,6 +9,7 @@ pub mod issues;
 pub mod projects;
 pub mod releases;
 pub mod search;
+pub mod setup;
 pub mod tokens;
 pub mod users;
 
@@ -33,6 +34,7 @@ pub fn router() -> Router<AppState> {
         .merge(issues::router())
         .merge(alert_rules::router())
         .merge(users::router())
+        .merge(setup::router())
 }
 
 /// An authenticated API caller (`Authorization: Bearer <token>`).

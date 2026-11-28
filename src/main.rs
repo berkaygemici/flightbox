@@ -69,6 +69,10 @@ async fn serve() -> anyhow::Result<()> {
         Some(s) => tracing::info!("native crashes: symbolicator at {}", s.url),
         None => tracing::warn!("FLIGHTBOX_SYMBOLICATOR_URL is not set: minidumps are stored but not symbolicated"),
     }
+    if let Some(token) = app.setup_token.lock().unwrap().clone() {
+        let base = app.config.public_url.clone().unwrap_or_else(|| format!("http://{}", app.config.listen.replace("0.0.0.0", "127.0.0.1")));
+        tracing::warn!("no account yet: open {base}/setup?token={token} to create the first one (or run `flightbox init`)");
+    }
     tokio::spawn(flightbox::worker::run(Arc::clone(&app)));
     let listener = tokio::net::TcpListener::bind(&app.config.listen).await?;
     tracing::info!("listening on {}", app.config.listen);

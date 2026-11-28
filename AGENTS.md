@@ -24,7 +24,7 @@ For native crashes add a Symbolicator (`docker run -p 3021:3021 -v $PWD/data/dif
 | `src/process/` | Event pipeline: `normalize`, `managed` (Portable PDB lines), `native` (Symbolicator), `scrub`, `issues` (save + issue state), `sessions` |
 | `src/grouping/` | Grouping strategies; `sentry-enhancements.txt` is Sentry's rule file, applied with ophio |
 | `src/difs.rs`, `dotnet.rs` | Debug file store (Symbolicator's unified layout), PDB line tables |
-| `src/api/` | `/api/0/...`: sentry-cli endpoints (`difs`, `releases`), `issues`, `search`, `projects`, `users`, `alert_rules`, `tokens` |
+| `src/api/` | `/api/0/...`: sentry-cli endpoints (`difs`, `releases`), `issues`, `search`, `projects`, `users`, `alert_rules`, `tokens`, `setup` (first-run account creation with the logged one-time token) |
 | `src/alerts.rs` | Alert rules: when they fire, the delivery log |
 | `src/mcp.rs` | MCP server (`/mcp`, both protocol eras) and the `flightbox mcp` stdio bridge; tools call the API in-process with the caller's token |
 | `src/notify.rs` | Alert channels: one pure payload builder per channel, signed webhooks, retries |

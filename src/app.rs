@@ -80,6 +80,9 @@ pub struct App {
     /// Wakes the worker when a job is queued.
     pub jobs: Arc<Notify>,
     pub limiter: RateLimiter,
+    /// While no account exists: the one-time token that lets the first visitor create it
+    /// (printed to the log by `serve`). Cleared once setup is done.
+    pub setup_token: std::sync::Mutex<Option<String>>,
 }
 
 impl App {
@@ -101,6 +104,8 @@ impl App {
             Some(d) => Some(Capture::new(d)?),
             None => None,
         };
+        let users: i64 = db.lock().query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+        let setup_token = (users == 0).then(|| hex::encode(rand::random::<[u8; 16]>()));
         Ok(Arc::new(App {
             config,
             db,
@@ -108,6 +113,7 @@ impl App {
             capture,
             jobs: Arc::new(Notify::new()),
             limiter: RateLimiter::default(),
+            setup_token: std::sync::Mutex::new(setup_token),
         }))
     }
 

@@ -91,9 +91,31 @@ async fn list_projects(State(app): State<AppState>, caller: Caller, Path(org): P
     Ok(Json(Value::Array(v)))
 }
 
-fn slugify(s: &str) -> String {
+/// A URL slug: lowercase ASCII letters, digits and dashes. Turkish and other common Latin letters
+/// are folded to ASCII first ("Şefik Stüdyo" → "sefik-studyo").
+pub(crate) fn slugify(s: &str) -> String {
     let mut out = String::new();
-    for ch in s.trim().to_lowercase().chars() {
+    let folded: String = s
+        .trim()
+        .chars()
+        .map(|c| match c {
+            'ş' | 'Ş' => 's',
+            'ğ' | 'Ğ' => 'g',
+            'ı' | 'İ' => 'i',
+            'ç' | 'Ç' => 'c',
+            'ö' | 'Ö' | 'ø' => 'o',
+            'ü' | 'Ü' => 'u',
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'û' => 'u',
+            'ñ' => 'n',
+            'ß' => 's',
+            c => c,
+        })
+        .collect();
+    for ch in folded.to_lowercase().chars() {
         if ch.is_ascii_alphanumeric() {
             out.push(ch);
         } else if !out.ends_with('-') {
