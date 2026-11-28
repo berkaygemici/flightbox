@@ -3,7 +3,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{TestApp, envelope_event_id, fixture};
+use common::{TestApp, envelope_event_id, fixture, fresh_fixture};
 use serde_json::{Value, json};
 
 const ISSUES: &str = "/api/0/projects/sefik-studios/dude-trust-me/issues/";
@@ -12,7 +12,7 @@ async fn loaded() -> TestApp {
     let t = TestApp::new();
     t.store_pdb();
     for name in ["exception", "caught", "logerror", "nullref", "anr", "session-start"] {
-        let (s, _) = t.send_envelope(fixture(&format!("crashlab-mac/{name}.envelope"))).await;
+        let (s, _) = t.send_envelope(fresh_fixture(&format!("crashlab-mac/{name}.envelope"))).await;
         assert_eq!(s, StatusCode::OK);
     }
     t.drain().await;

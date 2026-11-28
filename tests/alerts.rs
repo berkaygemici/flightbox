@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use axum::Json;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{TestApp, envelope_event_id, fixture};
+use common::{TestApp, envelope_event_id, fixture, fresh_fixture};
 use serde_json::{Value, json};
 
 type Inbox = Arc<Mutex<Vec<Value>>>;
@@ -40,9 +40,12 @@ fn titles(inbox: &Inbox) -> Vec<String> {
         .collect()
 }
 
-fn with_new_id(name: &str, id: &str) -> Vec<u8> {
-    let raw = String::from_utf8(fixture(&format!("crashlab-mac/{name}.envelope"))).unwrap();
-    raw.replace(&envelope_event_id(raw.as_bytes()), id).into_bytes()
+fn fresh(name: &str, id: Option<&str>) -> Vec<u8> {
+    let raw = String::from_utf8(fresh_fixture(&format!("crashlab-mac/{name}.envelope"))).unwrap();
+    match id {
+        Some(id) => raw.replace(&envelope_event_id(raw.as_bytes()), id).into_bytes(),
+        None => raw.into_bytes(),
+    }
 }
 
 const RULES: &str = "/api/0/projects/sefik-studios/dude-trust-me/alert-rules/";
@@ -62,7 +65,7 @@ async fn issue_alerts_reach_discord_and_are_throttled() {
         .await;
     assert_eq!(s, StatusCode::CREATED, "{rule}");
 
-    t.send_envelope(fixture("crashlab-mac/exception.envelope")).await;
+    t.send_envelope(fresh("exception", None)).await;
     t.drain().await;
     assert_eq!(titles(&inbox), vec!["**New issue** · Playtest errors | DUDE-TRUST-ME-1: System.InvalidOperationException: Inventory owner is missing"]);
     let msg = inbox.lock().unwrap()[0].clone();
@@ -71,12 +74,12 @@ async fn issue_alerts_reach_discord_and_are_throttled() {
     assert!(msg["embeds"][0]["url"].as_str().unwrap().starts_with("http://flightbox.test/"));
 
     // Second event: the frequency condition (2 in 60 min) fires once.
-    t.send_envelope(with_new_id("exception", "a0000000000000000000000000000001")).await;
+    t.send_envelope(fresh("exception", Some("a0000000000000000000000000000001"))).await;
     t.drain().await;
     assert_eq!(inbox.lock().unwrap().len(), 2);
     assert!(titles(&inbox)[1].starts_with("**2 events in 60 min**"));
     // Third: still above the threshold, but throttled for 30 minutes.
-    t.send_envelope(with_new_id("exception", "a0000000000000000000000000000002")).await;
+    t.send_envelope(fresh("exception", Some("a0000000000000000000000000000002"))).await;
     t.drain().await;
     assert_eq!(inbox.lock().unwrap().len(), 2);
     assert_eq!(t.query_i64("SELECT COUNT(*) FROM alert_fires WHERE delivered = 1"), 2);

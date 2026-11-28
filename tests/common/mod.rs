@@ -33,6 +33,30 @@ pub fn fixture(path: &str) -> Vec<u8> {
     std::fs::read(format!("{FIXTURES}/{path}")).unwrap_or_else(|e| panic!("fixture {path}: {e}"))
 }
 
+/// An envelope fixture with its event timestamp moved to now. Time windows (alert frequency,
+/// overview periods) count events by their own timestamp, so a fixture's capture time would fall
+/// out of them hours or a day later. The replacement keeps the length, so item length headers
+/// stay valid. Envelopes without an event are returned unchanged.
+pub fn fresh_fixture(path: &str) -> Vec<u8> {
+    let raw = String::from_utf8(fixture(path)).unwrap();
+    let mut lines = raw.split('\n').skip(1);
+    let mut ts = None;
+    while let Some(header) = lines.next() {
+        let Ok(h) = serde_json::from_str::<Value>(header) else { break };
+        let payload = lines.next().unwrap_or_default();
+        if h["type"] == "event" {
+            let v: Value = serde_json::from_str(payload).unwrap();
+            ts = v["timestamp"].as_str().map(|t| t[..19].to_string());
+            break;
+        }
+    }
+    let Some(ts) = ts else { return raw.into_bytes() };
+    let now = time::OffsetDateTime::now_utc()
+        .format(time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]"))
+        .unwrap();
+    raw.replace(&format!("\"timestamp\":\"{ts}"), &format!("\"timestamp\":\"{now}")).into_bytes()
+}
+
 impl TestApp {
     pub fn new() -> TestApp {
         Self::with_config(|_| {})
