@@ -1,0 +1,195 @@
+//! The issue/event API on top of real Unity events.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::{TestApp, envelope_event_id, fixture};
+use serde_json::{Value, json};
+
+const ISSUES: &str = "/api/0/projects/sefik-studios/dude-trust-me/issues/";
+
+async fn loaded() -> TestApp {
+    let t = TestApp::new();
+    t.store_pdb();
+    for name in ["exception", "caught", "logerror", "nullref", "anr", "session-start"] {
+        let (s, _) = t.send_envelope(fixture(&format!("crashlab-mac/{name}.envelope"))).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    t.drain().await;
+    t
+}
+
+fn titles(v: &Value) -> Vec<String> {
+    v.as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn auth_is_required() {
+    let t = TestApp::new();
+    let (s, _) = t.api_with_token("GET", ISSUES, None, "sntryu_wrong").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, v) = t.api("GET", "/api/0/", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["user"]["email"], "dev@example.com");
+    // An org token cannot read another organization.
+    let (s, _) = t.api_with_token("GET", "/api/0/organizations/other/", None, &t.org_token.clone()).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn list_and_search() {
+    let t = loaded().await;
+    let (s, v) = t.api("GET", ISSUES, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v.as_array().unwrap().len(), 5, "{v}");
+    let first = &v[0];
+    assert!(first["shortId"].as_str().unwrap().starts_with("DUDE-TRUST-ME-"));
+    assert_eq!(first["project"]["slug"], "dude-trust-me");
+    assert_eq!(first["stats"]["24h"].as_array().unwrap().len(), 24);
+
+    let (_, v) = t.api("GET", &format!("{ISSUES}?query=NullReference"), None).await;
+    assert_eq!(titles(&v), vec!["System.NullReferenceException: Object reference not set to an instance of an object"]);
+    let (_, v) = t.api("GET", &format!("{ISSUES}?query=os.name:macOS%20handled:yes"), None).await;
+    assert_eq!(v.as_array().unwrap().len(), 1, "only the caught exception is handled: {v}");
+    let (_, v) = t.api("GET", &format!("{ISSUES}?query=release:latest&environment=playtest"), None).await;
+    assert_eq!(v.as_array().unwrap().len(), 5);
+    let (_, v) = t.api("GET", &format!("{ISSUES}?environment=production"), None).await;
+    assert_eq!(v.as_array().unwrap().len(), 0);
+    let (_, v) = t.api("GET", &format!("{ISSUES}?query=!level:error"), None).await;
+    assert_eq!(v.as_array().unwrap().len(), 0, "all of them are errors");
+    let (s, _) = t.api("GET", &format!("{ISSUES}?query=is:nonsense"), None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // Pagination.
+    let (_, v) = t.api("GET", &format!("{ISSUES}?limit=2"), None).await;
+    assert_eq!(v.as_array().unwrap().len(), 2);
+    let (_, v) = t.api("GET", &format!("{ISSUES}?limit=2&cursor=0:4:0"), None).await;
+    assert_eq!(v.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn resolve_and_regress_through_the_api() {
+    let t = loaded().await;
+    let id = t.query_i64("SELECT id FROM issues WHERE title LIKE 'System.InvalidOperationException%'");
+    let path = format!("/api/0/organizations/sefik-studios/issues/{id}/");
+    let (s, v) = t.api("PUT", &path, Some(json!({"status": "resolved"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["status"], "resolved");
+    let (_, v) = t.api("GET", ISSUES, None).await;
+    assert_eq!(v.as_array().unwrap().len(), 4, "resolved issues leave the default query");
+
+    // The same crash again, as a new event: regression.
+    let raw = String::from_utf8(fixture("crashlab-mac/exception.envelope")).unwrap();
+    let again = raw.replace(&envelope_event_id(raw.as_bytes()), "fedcba9876543210fedcba9876543210");
+    t.send_envelope(again.into_bytes()).await;
+    t.drain().await;
+    let (_, v) = t.api("GET", &path, None).await;
+    assert_eq!(v["status"], "unresolved");
+    assert_eq!(v["substatus"], "regressed");
+    assert!(v["activity"].as_array().unwrap().iter().any(|a| a["type"] == "set_regression"));
+    let (_, v) = t.api("GET", &format!("{ISSUES}?query=is:regressed"), None).await;
+    assert_eq!(v.as_array().unwrap().len(), 1);
+
+    // Short ids work as issue ids.
+    let short = t.api("GET", &path, None).await.1["shortId"].as_str().unwrap().to_string();
+    let (s, v) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{short}/"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["id"], id.to_string());
+}
+
+#[tokio::test]
+async fn resolve_in_release_and_ignore() {
+    let t = loaded().await;
+    let id = t.query_i64("SELECT id FROM issues WHERE title LIKE 'System.NullReferenceException%'");
+    let path = format!("/api/0/organizations/sefik-studios/issues/{id}/");
+    let (_, v) = t.api("PUT", &path, Some(json!({"status": "resolved", "statusDetails": {"inNextRelease": true}}))).await;
+    assert_eq!(v["statusDetails"]["inNextRelease"], true);
+    // An event from the same release does not reopen it.
+    let raw = String::from_utf8(fixture("crashlab-mac/nullref.envelope")).unwrap();
+    let again = raw.replace(&envelope_event_id(raw.as_bytes()), "11111111111111111111111111111111");
+    t.send_envelope(again.into_bytes()).await;
+    t.drain().await;
+    assert_eq!(t.api("GET", &path, None).await.1["status"], "resolved");
+
+    // Ignore until 2 more events.
+    let caught = t.query_i64("SELECT id FROM issues WHERE title LIKE 'System.IO.DirectoryNotFoundException%'");
+    let (s, v) = t
+        .api("PUT", &format!("{ISSUES}?id={caught}"), Some(json!({"status": "ignored", "statusDetails": {"ignoreCount": 2}})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = t.api("GET", &format!("{ISSUES}?query=is:ignored"), None).await;
+    assert_eq!(v[0]["statusDetails"]["ignoreCount"], 2);
+}
+
+#[tokio::test]
+async fn merge_moves_events() {
+    let t = loaded().await;
+    let a = t.query_i64("SELECT id FROM issues WHERE title LIKE 'System.NullReferenceException%'");
+    let b = t.query_i64("SELECT id FROM issues WHERE title LIKE 'System.IO.%'");
+    let (s, v) = t.api("PUT", &format!("{ISSUES}?id={a}&id={b}"), Some(json!({"merge": 1}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let parent: i64 = v["merge"]["parent"].as_str().unwrap().parse().unwrap();
+    assert_eq!(t.query_i64(&format!("SELECT COUNT(*) FROM events WHERE issue_id = {parent}")), 2);
+    let (_, v) = t.api("GET", ISSUES, None).await;
+    assert_eq!(v.as_array().unwrap().len(), 4);
+    // The merged issue's id now answers with the parent.
+    let child = if parent == a { b } else { a };
+    let (_, v) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{child}/"), None).await;
+    assert_eq!(v["id"], parent.to_string());
+}
+
+#[tokio::test]
+async fn event_detail_has_sentry_entries() {
+    let t = loaded().await;
+    let raw = fixture("crashlab-mac/exception.envelope");
+    let eid = envelope_event_id(&raw);
+    let (s, v) = t.api("GET", &format!("/api/0/projects/sefik-studios/dude-trust-me/events/{eid}/"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let exc = v["entries"].as_array().unwrap().iter().find(|e| e["type"] == "exception").unwrap();
+    let frame = &exc["data"]["values"][0]["stacktrace"]["frames"][2];
+    assert_eq!(frame["filename"], "Inventory.cs");
+    assert_eq!(frame["lineno"], 19);
+    assert!(v["entries"].as_array().unwrap().iter().any(|e| e["type"] == "breadcrumbs"));
+    assert!(v["tags"].as_array().unwrap().iter().any(|t| t["key"] == "os.name" && t["value"] == "macOS"));
+
+    let issue = v["groupID"].as_str().unwrap().to_string();
+    let (_, latest) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{issue}/events/latest/"), None).await;
+    assert_eq!(latest["eventID"], eid);
+    let (_, tags) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{issue}/tags/"), None).await;
+    assert!(tags.as_array().unwrap().iter().any(|t| t["key"] == "environment" && t["topValues"][0]["value"] == "playtest"));
+    let (_, hashes) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{issue}/hashes/"), None).await;
+    assert!(!hashes.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn release_health_from_sessions() {
+    let t = loaded().await;
+    let (s, v) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/releases/crashlab@1.0.0/health/", None).await;
+    assert_eq!(s, StatusCode::OK);
+    // session-start (abnormal), caught's errored session, anr's crashed session.
+    assert_eq!(v["sessions"], 3, "{v}");
+    assert_eq!(v["crashed"], 1);
+    assert_eq!(v["abnormal"], 1);
+    let (_, list) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/releases/", None).await;
+    assert_eq!(list[0]["projects"][0]["healthData"]["sessions"], 3);
+}
+
+#[tokio::test]
+async fn dsn_keys_and_rate_limit_settings() {
+    let t = TestApp::new();
+    let (s, v) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/keys/", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(v[0]["dsn"]["public"].as_str().unwrap().contains("@flightbox.test/"));
+    let kid = v[0]["id"].as_str().unwrap().to_string();
+    let (s, v) = t
+        .api("PUT", &format!("/api/0/projects/sefik-studios/dude-trust-me/keys/{kid}/"), Some(json!({"rateLimit": {"count": 100, "window": 60}})))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["rateLimit"]["count"], 100);
+    let (s, v) = t
+        .api("PUT", "/api/0/projects/sefik-studios/dude-trust-me/", Some(json!({"minidumpRetentionDays": 7, "settings": {"spike_protection": {"floor": 50}}})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["minidumpRetentionDays"], 7);
+    let (s, _) = t.api("PUT", "/api/0/projects/sefik-studios/dude-trust-me/", Some(json!({"settings": {"nope": 1}}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}

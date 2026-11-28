@@ -114,7 +114,7 @@ impl DifStore {
                 object_name: None,
                 arch: obj.arch().name().to_string(),
                 file_format: obj.file_format().name().to_string(),
-                kind: obj.kind().to_string(),
+                kind: obj.kind().name().to_string(),
                 path: format!("{}/{}/{}", &id[..2], &id[2..], suffix),
                 features: features(&obj),
             });
