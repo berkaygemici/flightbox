@@ -1,0 +1,3 @@
+{"sdk":{"name":"sentry.dotnet","version":"6.8.0"},"sent_at":"2026-11-28T02:12:05.690467+00:00"}
+{"type":"session","length":308}
+{"sid":"39459ceaca9640618d3c20986c56cb15","did":"8cc544a8-cedc-4a41-8f3c-bd88d79fdfd9","init":false,"started":"2026-11-28T03:10:03.063496+01:00","timestamp":"2026-11-28T02:12:05.580993+00:00","seq":1,"duration":122,"errors":0,"status":"abnormal","attrs":{"release":"crashlab@1.0.0","environment":"playtest"}}
