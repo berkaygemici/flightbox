@@ -1,0 +1,20 @@
+/target/
+*.rs.bk
+
+# secrets — never in this public repo
+.env
+.env.*
+*.pem
+.sentryclirc
+
+# player data and debug files live outside the repo (../ornekler, ../semboller)
+*.dmp
+*.mdmp
+*.pdb
+*.dSYM/
+*.sym
+/data/
+
+.DS_Store
+.idea/
+.vscode/
