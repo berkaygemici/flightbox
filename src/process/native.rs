@@ -95,6 +95,157 @@ pub async fn symbolicate_minidump(
     Ok(resp)
 }
 
+fn is_native_platform(p: &str) -> bool {
+    matches!(p, "objc" | "cocoa" | "swift" | "native" | "c")
+}
+
+/// Sentry's `_handles_frame`: a native frame with an address that was not symbolicated yet.
+fn handles_frame(event_platform: &str, f: &Value) -> bool {
+    if f.pointer("/data/symbolicator_status").is_some() {
+        return false;
+    }
+    let p = f.get("platform").and_then(Value::as_str).unwrap_or(event_platform);
+    is_native_platform(p) && f.get("instruction_addr").is_some_and(|a| !a.is_null())
+}
+
+/// Native stack traces carried in the event itself (sentry-native's own stack walk, IL2CPP…)
+/// go to Symbolicator's `/symbolicate`, as Sentry does before minidump processing
+/// (`_process_native_event_stacktraces` in `lang/native/processing.py`). Returns whether a
+/// request was made.
+pub async fn symbolicate_event_stacktraces(client: &reqwest::Client, cfg: &SymbolicatorConfig, event: &mut Value) -> anyhow::Result<bool> {
+    let platform = event.get("platform").and_then(Value::as_str).unwrap_or("native").to_string();
+    let modules: Vec<Value> = event
+        .pointer("/debug_meta/images")
+        .and_then(Value::as_array)
+        .map(|imgs| {
+            imgs.iter()
+                .filter(|i| matches!(i.get("type").and_then(Value::as_str), Some("apple" | "symbolic" | "elf" | "macho" | "pe" | "wasm")))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let module_index_by_debug_id: std::collections::HashMap<String, usize> = modules
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| m.get("debug_id").and_then(Value::as_str).map(|d| (d.to_lowercase(), i)))
+        .collect();
+
+    // Collect the stack traces with native frames, remembering where they live.
+    let mut pointers: Vec<String> = Vec::new();
+    let mut requests: Vec<Value> = Vec::new();
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(n) = event.pointer("/exception/values").and_then(Value::as_array).map(Vec::len) {
+        candidates.extend((0..n).map(|i| format!("/exception/values/{i}/stacktrace")));
+    }
+    if let Some(n) = event.pointer("/threads/values").and_then(Value::as_array).map(Vec::len) {
+        candidates.extend((0..n).map(|i| format!("/threads/values/{i}/stacktrace")));
+    }
+    candidates.push("/stacktrace".into());
+    for ptr in candidates {
+        let Some(st) = event.pointer(&ptr) else { continue };
+        let frames = st.get("frames").and_then(Value::as_array).cloned().unwrap_or_default();
+        let sym_frames: Vec<Value> = frames
+            .iter()
+            .rev()
+            .filter(|f| handles_frame(&platform, f))
+            .map(|f| {
+                let mut sf = f.clone();
+                let mode = sf.as_object_mut().and_then(|o| o.remove("addr_mode"));
+                if let Some(Value::String(m)) = mode
+                    && let Some(arg) = m.strip_prefix("rel:")
+                {
+                    let idx = module_index_by_debug_id.get(&arg.to_lowercase()).copied().or_else(|| arg.parse().ok());
+                    if let Some(i) = idx {
+                        sf["addr_mode"] = json!(format!("rel:{i}"));
+                    }
+                }
+                sf
+            })
+            .collect();
+        if sym_frames.is_empty() {
+            continue;
+        }
+        pointers.push(ptr);
+        requests.push(json!({"registers": st.get("registers").cloned().unwrap_or(json!({})), "frames": sym_frames}));
+    }
+    if requests.is_empty() {
+        return Ok(false);
+    }
+    let signal = event.pointer("/exception/values/0/mechanism/meta/signal/number").and_then(Value::as_i64);
+    let mut body = json!({
+        "platform": platform,
+        "sources": sources(cfg),
+        "options": {"dif_candidates": false, "apply_source_context": true, "frame_order": "callee_first"},
+        "stacktraces": requests,
+        "modules": modules,
+    });
+    if let Some(s) = signal {
+        body["signal"] = json!(s);
+    }
+    let url = format!("{}/symbolicate?timeout={}", cfg.url.trim_end_matches('/'), cfg.timeout.as_secs());
+    let mut resp: Value = client.post(&url).json(&body).timeout(cfg.timeout + Duration::from_secs(30)).send().await?.error_for_status()?.json().await?;
+    let deadline = tokio::time::Instant::now() + cfg.timeout * 4;
+    while resp.get("status").and_then(Value::as_str) == Some("pending") {
+        anyhow::ensure!(tokio::time::Instant::now() < deadline, "symbolicator did not finish in time");
+        let id = resp.get("request_id").and_then(Value::as_str).unwrap_or_default().to_string();
+        resp = client.get(format!("{}/requests/{id}?timeout=30", cfg.url.trim_end_matches('/'))).send().await?.error_for_status()?.json().await?;
+    }
+    anyhow::ensure!(resp.get("status").and_then(Value::as_str) == Some("completed"), "symbolication failed: {}", resp.get("message").and_then(Value::as_str).unwrap_or(""));
+
+    // Modules: Symbolicator knows more (status, names).
+    if let Some(done) = resp.get("modules").and_then(Value::as_array)
+        && let Some(imgs) = event.pointer_mut("/debug_meta/images").and_then(Value::as_array_mut)
+    {
+        let mut k = 0;
+        for img in imgs.iter_mut() {
+            if !matches!(img.get("type").and_then(Value::as_str), Some("apple" | "symbolic" | "elf" | "macho" | "pe" | "wasm")) {
+                continue;
+            }
+            if let (Some(o), Some(c)) = (img.as_object_mut(), done.get(k).and_then(Value::as_object)) {
+                for (key, v) in c {
+                    if !(v.is_null() || (v == "unknown" && (key == "arch" || key == "type"))) {
+                        o.insert(key.clone(), v.clone());
+                    }
+                }
+            }
+            k += 1;
+        }
+    }
+    let done_stacks = resp.get("stacktraces").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (ptr, done) in pointers.iter().zip(done_stacks) {
+        let mut by_idx: std::collections::BTreeMap<i64, Vec<Value>> = Default::default();
+        for f in done.get("frames").and_then(Value::as_array).into_iter().flatten() {
+            by_idx.entry(f.get("original_index").and_then(Value::as_i64).unwrap_or(-1)).or_default().push(f.clone());
+        }
+        let st = event.pointer_mut(ptr).expect("pointer collected above");
+        let raw: Vec<Value> = st.get("frames").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut new_frames = Vec::new();
+        let mut native_idx = 0i64;
+        for raw_frame in raw.iter().rev() {
+            if !handles_frame(&platform, raw_frame) {
+                new_frames.push(raw_frame.clone());
+                continue;
+            }
+            for c in by_idx.get(&native_idx).into_iter().flatten() {
+                let mut merged = raw_frame.clone();
+                if let (Some(m), Value::Object(add)) = (merged.as_object_mut(), merge_frame(c)) {
+                    for (k, v) in add {
+                        m.insert(k, v);
+                    }
+                    if c.get("addr_mode").is_none() {
+                        m.remove("addr_mode");
+                    }
+                }
+                new_frames.push(merged);
+            }
+            native_idx += 1;
+        }
+        new_frames.reverse();
+        st["frames"] = Value::Array(new_frames);
+    }
+    Ok(true)
+}
+
 /// Relay's native placeholder (`relay-server/src/utils/native.rs`, `write_native_placeholder`):
 /// marks the event as a minidump crash and stands in if processing fails.
 pub fn write_minidump_placeholder(event: &mut Value) {
@@ -156,7 +307,14 @@ fn merge_frame(sym: &Value) -> Value {
         "addr_mode",
         "sym_addr",
     ] {
-        if let Some(v) = sym.get(k).filter(|v| !v.is_null()) {
+        // Sentry copies only truthy values (`if symbolicated.get(k)`): no `lineno: 0`.
+        if let Some(v) = sym.get(k).filter(|v| match v {
+            Value::Null => false,
+            Value::String(s) => !s.is_empty(),
+            Value::Number(n) => n.as_f64() != Some(0.0),
+            Value::Array(a) => !a.is_empty(),
+            _ => true,
+        }) {
             f.insert(k.into(), v.clone());
         }
     }

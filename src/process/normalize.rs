@@ -230,10 +230,12 @@ fn is_native_platform(p: &str) -> bool {
 
 /// The frame Sentry reports as the culprit: the innermost in-app frame, else the innermost one.
 fn culprit_frame(frames: &[Value]) -> Option<&Value> {
+    let named = |f: &&Value| f.get("function").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
     frames
         .iter()
         .rev()
-        .find(|f| f.get("in_app").and_then(Value::as_bool) == Some(true))
+        .find(|f| f.get("in_app").and_then(Value::as_bool) == Some(true) && named(f))
+        .or_else(|| frames.iter().rev().find(named))
         .or_else(|| frames.last())
 }
 

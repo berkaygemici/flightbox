@@ -169,6 +169,13 @@ impl Processor {
     ) -> anyhow::Result<SavedEvent> {
         // Native crash: the minidump decides the stack.
         let mut native_error = None;
+        // Native frames the client already walked (Sentry runs this before the minidump).
+        if let Some(cfg) = &self.symbolicator
+            && let Err(e) = native::symbolicate_event_stacktraces(&self.http, cfg, event).await
+        {
+            tracing::warn!(event_id, "native stack traces not symbolicated: {e:#}");
+            push_error(event, "native_symbolicator_failed", &e.to_string());
+        }
         if let Some(md) = attachments.iter().find(|a| a.attachment_type() == "event.minidump") {
             native::write_minidump_placeholder(event);
             match &self.symbolicator {
@@ -438,7 +445,7 @@ pub fn minidump_upload_to_envelope(parts: Vec<FormPart>, received_ms: i64) -> an
     let mut event = json!({});
     let mut minidump: Option<Bytes> = None;
     let mut files: Vec<Item> = Vec::new();
-    let mut crumbs: Vec<Value> = Vec::new();
+    let mut crumb_files: Vec<Vec<Value>> = Vec::new();
     for part in parts {
         match (part.name.as_str(), part.filename.as_deref()) {
             ("upload_file_minidump", _) => minidump = Some(part.data),
@@ -458,15 +465,7 @@ pub fn minidump_upload_to_envelope(parts: Vec<FormPart>, received_ms: i64) -> an
                     merge_objects(&mut event, v);
                 }
             }
-            (n, _) if n.starts_with("__sentry-breadcrumb") => {
-                if let Ok(v) = rmp_serde::from_slice::<Value>(&part.data) {
-                    match v {
-                        Value::Array(a) => crumbs.extend(a),
-                        v @ Value::Object(_) => crumbs.push(v),
-                        _ => {}
-                    }
-                }
-            }
+            (n, _) if n.starts_with("__sentry-breadcrumb") => crumb_files.push(msgpack_stream(&part.data)),
             (n, Some(f)) => {
                 let it = Item::new("attachment", part.data)
                     .with_header("filename", f)
@@ -479,16 +478,20 @@ pub fn minidump_upload_to_envelope(parts: Vec<FormPart>, received_ms: i64) -> an
     }
     let minidump = minidump.ok_or_else(|| anyhow::anyhow!("missing upload_file_minidump"))?;
     anyhow::ensure!(minidump.starts_with(b"MDMP") || minidump.starts_with(b"PMDM"), "not a minidump");
-    if !crumbs.is_empty() {
-        crumbs.sort_by(|a, b| {
-            let t = |v: &Value| v.get("timestamp").and_then(normalize::parse_timestamp_ms).unwrap_or(0);
-            t(a).cmp(&t(b))
-        });
-        let existing = event.pointer("/breadcrumbs/values").and_then(Value::as_array).cloned().unwrap_or_default();
-        let mut all = existing;
-        all.extend(crumbs);
-        let n = all.len();
-        event["breadcrumbs"] = json!({ "values": all.into_iter().skip(n.saturating_sub(100)).collect::<Vec<_>>() });
+    // sentry-native keeps breadcrumbs in two ring files; as in Relay
+    // (`processing/errors/utils/attachment.rs`): the file whose first breadcrumb is older goes
+    // first, and the result keeps as many as the longer file holds, newest last.
+    if !crumb_files.is_empty() {
+        let first_ts = |f: &Vec<Value>| f.iter().find_map(|b| b.get("timestamp").and_then(normalize::parse_timestamp_ms));
+        crumb_files.sort_by_key(|f| first_ts(f).unwrap_or(i64::MAX));
+        let max_len = crumb_files.iter().map(Vec::len).max().unwrap_or(0);
+        let mut all: Vec<Value> = crumb_files.into_iter().flatten().collect();
+        if all.len() > max_len {
+            all.drain(0..all.len() - max_len);
+        }
+        if !all.is_empty() {
+            event["breadcrumbs"] = json!({ "values": all });
+        }
     }
     if event.get("timestamp").is_none() {
         event["timestamp"] = json!(received_ms as f64 / 1000.0);
@@ -510,6 +513,22 @@ pub fn minidump_upload_to_envelope(parts: Vec<FormPart>, received_ms: i64) -> an
     );
     env.items.extend(files);
     Ok(env)
+}
+
+/// Reads every msgpack value in `data` (sentry-native appends one per breadcrumb).
+fn msgpack_stream(data: &[u8]) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut cursor = std::io::Cursor::new(data);
+    while (cursor.position() as usize) < data.len() {
+        let mut de = rmp_serde::Deserializer::new(&mut cursor);
+        match serde::Deserialize::deserialize(&mut de) {
+            Ok(Value::Array(a)) => out.extend(a),
+            Ok(v @ Value::Object(_)) => out.push(v),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -562,11 +581,14 @@ mod tests {
     #[test]
     fn crashpad_upload_becomes_envelope() {
         let event = rmp_serde::to_vec_named(&json!({"event_id": "52e7b2bc-6f34-49f5-70ac-0b393346815b", "release": "g@1", "level": "fatal"})).unwrap();
-        let crumbs = rmp_serde::to_vec_named(&json!([{"timestamp": "2026-11-28T02:22:37Z", "message": "b"}, {"timestamp": "2026-11-28T02:22:36Z", "message": "a"}])).unwrap();
+        // Two ring files; the second holds the older breadcrumbs.
+        let crumbs = rmp_serde::to_vec_named(&json!({"timestamp": "2026-11-28T02:22:37Z", "message": "b"})).unwrap();
+        let older = rmp_serde::to_vec_named(&json!({"timestamp": "2026-11-28T02:22:36Z", "message": "a"})).unwrap();
         let parts = vec![
             FormPart { name: "upload_file_minidump".into(), filename: Some("x.dmp".into()), data: Bytes::from_static(b"MDMP\x93\xa7rest") },
             FormPart { name: "__sentry-event".into(), filename: Some("__sentry-event".into()), data: Bytes::from(event) },
             FormPart { name: "__sentry-breadcrumb1".into(), filename: Some("__sentry-breadcrumb1".into()), data: Bytes::from(crumbs) },
+            FormPart { name: "__sentry-breadcrumb2".into(), filename: Some("__sentry-breadcrumb2".into()), data: Bytes::from(older) },
             FormPart { name: "sentry[tags][shard]".into(), filename: None, data: Bytes::from_static(b"eu") },
             FormPart { name: "Player.log".into(), filename: Some("Player.log".into()), data: Bytes::from_static(b"log") },
         ];
@@ -575,9 +597,31 @@ mod tests {
         let ev: Value = serde_json::from_slice(&env.items[0].payload).unwrap();
         assert_eq!(ev["release"], "g@1");
         assert_eq!(ev["tags"]["shard"], "eu");
-        assert_eq!(ev["breadcrumbs"]["values"][0]["message"], "a");
+        assert_eq!(ev["breadcrumbs"]["values"][0]["message"], "b", "newest kept");
+        assert_eq!(ev["breadcrumbs"]["values"].as_array().unwrap().len(), 1, "as many as the longer file");
         assert_eq!(env.items[1].attachment_type(), "event.minidump");
         assert_eq!(env.items[2].filename(), Some("Player.log"));
+    }
+
+    #[test]
+    fn real_sentry_native_crashpad_files() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/crashlab-win");
+        let parts = vec![
+            FormPart { name: "upload_file_minidump".into(), filename: Some("m.dmp".into()), data: Bytes::from_static(b"MDMP....") },
+            FormPart { name: "__sentry-event".into(), filename: Some("__sentry-event".into()), data: Bytes::from(std::fs::read(format!("{dir}/__sentry-event")).unwrap()) },
+            FormPart { name: "__sentry-breadcrumb1".into(), filename: Some("__sentry-breadcrumb1".into()), data: Bytes::from(std::fs::read(format!("{dir}/__sentry-breadcrumb1")).unwrap()) },
+            FormPart { name: "__sentry-breadcrumb2".into(), filename: Some("__sentry-breadcrumb2".into()), data: Bytes::new() },
+        ];
+        let env = minidump_upload_to_envelope(parts, 0).unwrap();
+        let ev: Value = serde_json::from_slice(&env.items[0].payload).unwrap();
+        assert_eq!(ev["release"], "crashlab@1.0.0");
+        assert_eq!(ev["environment"], "playtest");
+        assert_eq!(ev["level"], "fatal");
+        assert_eq!(ev["contexts"]["gpu"]["name"], "NVIDIA GeForce GTX 470");
+        let crumbs = ev["breadcrumbs"]["values"].as_array().unwrap();
+        assert_eq!(crumbs.len(), 7, "all breadcrumbs of the stream");
+        assert_eq!(crumbs[6]["message"], "crashlab: step native");
+        assert_eq!(env.event_id(), Some("52e7b2bc6f3449f570ac0b393346815b"));
     }
 
     #[test]
