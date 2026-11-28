@@ -10,6 +10,7 @@ pub mod projects;
 pub mod releases;
 pub mod search;
 pub mod tokens;
+pub mod users;
 
 use axum::Router;
 use axum::extract::FromRequestParts;
@@ -31,6 +32,7 @@ pub fn router() -> Router<AppState> {
         .merge(releases::router())
         .merge(issues::router())
         .merge(alert_rules::router())
+        .merge(users::router())
 }
 
 /// An authenticated API caller (`Authorization: Bearer <token>`).
@@ -68,13 +70,38 @@ impl FromRequestParts<AppState> for Caller {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, Self::Rejection> {
-        let raw = bearer(&parts.headers).ok_or_else(|| ApiError::unauthorized("Authentication credentials were not provided."))?;
+        let raw = match bearer(&parts.headers) {
+            Some(t) => t,
+            None => {
+                let t = users::session_cookie(&parts.headers)
+                    .ok_or_else(|| ApiError::unauthorized("Authentication credentials were not provided."))?;
+                // Cookies travel with cross-site requests: changes must come from this site.
+                let safe = matches!(parts.method, axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS);
+                if !safe && !same_origin(&parts.headers) {
+                    return Err(ApiError::forbidden("cross-site request refused"));
+                }
+                t
+            }
+        };
         let token = app
             .db
             .call(move |c| Ok(tokens::verify(c, &raw)?))
             .await?
             .ok_or_else(|| ApiError::unauthorized("Invalid token"))?;
         Ok(Caller { token })
+    }
+}
+
+/// `Origin` (or `Referer`) names the host this request was sent to.
+fn same_origin(headers: &HeaderMap) -> bool {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let origin = headers
+        .get(header::ORIGIN)
+        .or_else(|| headers.get(header::REFERER))
+        .and_then(|h| h.to_str().ok());
+    match origin {
+        Some(o) => o.split("://").nth(1).map(|rest| rest.split('/').next().unwrap_or("")) == Some(host),
+        None => false,
     }
 }
 
