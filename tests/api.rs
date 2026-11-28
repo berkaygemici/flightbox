@@ -193,3 +193,19 @@ async fn dsn_keys_and_rate_limit_settings() {
     let (s, _) = t.api("PUT", "/api/0/projects/sefik-studios/dude-trust-me/", Some(json!({"settings": {"nope": 1}}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn overview_and_events() {
+    let t = loaded().await;
+    let (s, v) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/overview/?statsPeriod=24h&environment=playtest", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["newIssues"], 5);
+    assert_eq!(v["unresolvedIssues"], 5);
+    assert_eq!(v["usersAffected"], 1);
+    let total: i64 = v["events"].as_array().unwrap().iter().map(|p| p[1].as_i64().unwrap()).sum();
+    assert_eq!(total, 5, "{v}");
+    assert_eq!(v["releases"][0]["version"], "crashlab@1.0.0");
+    let (_, events) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/events/?limit=2", None).await;
+    assert_eq!(events.as_array().unwrap().len(), 2);
+    assert!(events[0]["shortId"].as_str().unwrap().starts_with("DUDE-TRUST-ME-"));
+}

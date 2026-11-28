@@ -37,6 +37,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/0/projects/{org}/{project}/user-feedback/", get(project_feedback))
         .route("/api/0/projects/{org}/{project}/stats/", get(project_stats))
         .route("/api/0/projects/{org}/{project}/environments/", get(project_environments))
+        .route("/api/0/projects/{org}/{project}/events/", get(project_events))
+        .route("/api/0/projects/{org}/{project}/overview/", get(project_overview))
 }
 
 const ISSUE_COLS: &str = "i.id, i.short_id, i.title, i.culprit, i.level, i.type, i.platform, i.metadata, i.status, i.substatus,
@@ -934,6 +936,120 @@ async fn project_environments(State(app): State<AppState>, caller: Caller, Path(
         })
         .await?;
     Ok(Json(Value::Array(v)))
+}
+
+/// Latest events of a project (newest first), optionally for one environment.
+async fn project_events(
+    State(app): State<AppState>,
+    caller: Caller,
+    Path((org, slug)): Path<(String, String)>,
+    Query(q): Query<ListQuery>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Value>, ApiError> {
+    caller.require("event:read")?;
+    let p = project(&app, &caller, &org, &slug).await?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 100);
+    let offset = q.cursor.as_deref().and_then(|c| c.split(':').nth(1)).and_then(|o| o.parse::<i64>().ok()).unwrap_or(0).max(0);
+    let env = query_values(&raw, "environment").into_iter().next();
+    let v = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT e.event_id, e.timestamp, e.title, e.level, e.release, e.environment, e.issue_id, i.short_id FROM events e
+                 LEFT JOIN issues i ON i.id = e.issue_id WHERE e.project_id = ? AND (? IS NULL OR e.environment = ?)
+                 ORDER BY e.timestamp DESC LIMIT ? OFFSET ?",
+            )?;
+            let rows = st
+                .query_map(params![p.id, env, env, limit, offset], |r| {
+                    Ok(json!({
+                        "eventID": r.get::<_, String>(0)?, "dateCreated": crate::process::normalize::iso_ms(r.get(1)?),
+                        "title": r.get::<_, String>(2)?, "level": r.get::<_, String>(3)?, "release": r.get::<_, Option<String>>(4)?,
+                        "environment": r.get::<_, Option<String>>(5)?, "groupID": r.get::<_, Option<i64>>(6)?.map(|i| i.to_string()),
+                        "shortId": r.get::<_, Option<i64>>(7)?.map(|n| short_id(&p.slug, n)),
+                    }))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await?;
+    Ok(Json(Value::Array(v)))
+}
+
+/// What a project's front page needs in one call: events and crashes over time, new issues,
+/// regressions, users affected, open issues, and the health of the latest releases.
+async fn project_overview(
+    State(app): State<AppState>,
+    caller: Caller,
+    Path((org, slug)): Path<(String, String)>,
+    Query(q): Query<ListQuery>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Value>, ApiError> {
+    caller.require("event:read")?;
+    let p = project(&app, &caller, &org, &slug).await?;
+    let period = q.stats_period.clone().unwrap_or_else(|| "24h".into());
+    let period_s = super::releases::period_ms(Some(&period), 86_400_000) / 1000;
+    let env = query_values(&raw, "environment").into_iter().next();
+    let v = app
+        .db
+        .call(move |c| {
+            let now = now_s();
+            let since = now - period_s;
+            let bucket = if period_s > 2 * 86400 { 86400 } else { 3600 };
+            let start = since / bucket * bucket;
+            let n = ((now / bucket * bucket - start) / bucket + 1) as usize;
+            let series = |crash_only: bool| -> rusqlite::Result<Value> {
+                let mut counts = vec![0i64; n];
+                let mut st = c.prepare_cached(
+                    "SELECT e.timestamp / 1000, i.is_crash FROM events e JOIN issues i ON i.id = e.issue_id
+                     WHERE e.project_id = ? AND e.timestamp >= ? * 1000 AND (? IS NULL OR e.environment = ?)",
+                )?;
+                let rows = st.query_map(params![p.id, start, env, env], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+                for row in rows {
+                    let (ts, crash) = row?;
+                    if crash_only && crash == 0 {
+                        continue;
+                    }
+                    let idx = ((ts - start) / bucket) as usize;
+                    if idx < n {
+                        counts[idx] += 1;
+                    }
+                }
+                Ok(Value::Array(counts.iter().enumerate().map(|(i, c)| json!([start + i as i64 * bucket, c])).collect()))
+            };
+            let events = series(false)?;
+            let crashes = series(true)?;
+            let scalar = |sql: &str| -> rusqlite::Result<i64> { c.query_row(sql, params![p.id, since], |r| r.get(0)) };
+            let new_issues = scalar("SELECT COUNT(*) FROM issues WHERE project_id = ? AND first_seen >= ? AND merged_into IS NULL")?;
+            let regressions = scalar(
+                "SELECT COUNT(*) FROM issue_activity a JOIN issues i ON i.id = a.issue_id WHERE i.project_id = ? AND a.type = 'set_regression' AND a.created_at >= ?",
+            )?;
+            let users: i64 = c.query_row(
+                "SELECT COUNT(DISTINCT user_key) FROM events WHERE project_id = ? AND timestamp >= ? * 1000 AND (? IS NULL OR environment = ?)",
+                params![p.id, since, env, env],
+                |r| r.get(0),
+            )?;
+            let unresolved: i64 = c.query_row(
+                "SELECT COUNT(*) FROM issues WHERE project_id = ? AND status = 'unresolved' AND merged_into IS NULL",
+                [p.id],
+                |r| r.get(0),
+            )?;
+            let mut st = c.prepare(
+                "SELECT r.version FROM releases r JOIN release_projects rp ON rp.release_id = r.id WHERE rp.project_id = ? ORDER BY r.date_created DESC LIMIT 5",
+            )?;
+            let versions = st.query_map([p.id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            let mut releases = Vec::new();
+            for v in versions {
+                let h = crate::process::sessions::release_health(c, p.id, &v, env.as_deref(), since * 1000)?;
+                releases.push(json!({"version": v, "health": h}));
+            }
+            Ok(json!({
+                "statsPeriod": period, "environment": env, "events": events, "crashes": crashes,
+                "newIssues": new_issues, "regressions": regressions, "usersAffected": users, "unresolvedIssues": unresolved,
+                "releases": releases,
+            }))
+        })
+        .await?;
+    Ok(Json(v))
 }
 
 /// Used by release resolution checks elsewhere.
