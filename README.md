@@ -141,3 +141,17 @@ verbatim under the FSL (see its header).
 
 Performance tracing, profiling, session replay, cron and uptime monitors, multi-tenant hosting,
 issue tracker integrations (Jira, GitHub Issues).
+
+## License
+
+flightbox is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option.
+
+One file is not: `src/grouping/sentry-enhancements.txt` is Sentry's stack trace rule file, copied
+verbatim so grouping matches Sentry's. It keeps its own license, the
+[Functional Source License 1.1 with Apache 2.0 future license](https://github.com/getsentry/sentry/blob/master/LICENSE.md)
+(FSL-1.1-Apache-2.0), as its header says.
+
+Unless you state otherwise, any contribution you submit for inclusion in flightbox is dual
+licensed as above, without additional terms or conditions.
+
