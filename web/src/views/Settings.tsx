@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Bot, Check as CheckIcon, Filter, Copy, FileCode2, KeyRound, Plus, Shield, Trash2, UserPlus, Users, Webhook, type LucideIcon } from 'lucide-react';
+import { Bell, Bot, Check as CheckIcon, Filter, Layers, Copy, FileCode2, KeyRound, Plus, Shield, Trash2, UserPlus, Users, Webhook, type LucideIcon } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { api, type ApiToken, type ClientKey, type DebugFile, type Member, type Outcome, type ProjectDetail } from '../lib/api';
@@ -17,6 +17,7 @@ const TABS: { key: string; label: string; icon: LucideIcon }[] = [
   { key: 'keys', label: 'Client keys', icon: KeyRound },
   { key: 'alerts', label: 'Alerts', icon: Bell },
   { key: 'debug-files', label: 'Debug files', icon: FileCode2 },
+  { key: 'grouping', label: 'Issue grouping', icon: Layers },
   { key: 'filters', label: 'Inbound filters', icon: Filter },
   { key: 'project', label: 'Data & privacy', icon: Shield },
   { key: 'mcp', label: 'AI assistants', icon: Bot },
@@ -69,6 +70,7 @@ export function Settings({ tab }: { tab: string }) {
           {current.key === 'keys' && <Keys />}
           {current.key === 'alerts' && <Alerts />}
           {current.key === 'debug-files' && <DebugFiles />}
+          {current.key === 'grouping' && <GroupingRules />}
           {current.key === 'filters' && <InboundFilters />}
           {current.key === 'project' && <DataPrivacy />}
           {current.key === 'mcp' && <Mcp />}
@@ -230,6 +232,87 @@ function DebugFiles() {
             </div>
           ))}
         </div>
+      )}
+    </>
+  );
+}
+
+// ---- Issue grouping ----------------------------------------------------------------------------
+
+const FP_EXAMPLE = `# Every socket error is one issue, whatever the stack
+error.type:System.Net.Sockets.SocketException -> network-error
+
+# Split one issue per scene, named by it
+error.type:System.NullReferenceException -> {{ default }}, {{ tags.scene }} title="Null reference in {{ tags.scene }}"`;
+
+const ENH_EXAMPLE = `# Your own plugin code counts as yours
+stack.module:MyStudio.* +app
+
+# A wrapper every error passes through says nothing about the error
+stack.function:ErrorReporter.Capture -group`;
+
+function GroupingRules() {
+  const { api: p } = useProject();
+  const me = useMe();
+  const qc = useQueryClient();
+  const key = ['project-detail', p];
+  const q = useQuery({ queryKey: key, queryFn: () => api.get<ProjectDetail & { fingerprintingRules?: string; groupingEnhancements?: string }>(`${p}/`) });
+  const [fp, setFp] = useState('');
+  const [enh, setEnh] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setFp(q.data?.fingerprintingRules ?? '');
+    setEnh(q.data?.groupingEnhancements ?? '');
+  }, [q.data]);
+  const dirty = q.data && (fp !== (q.data.fingerprintingRules ?? '') || enh !== (q.data.groupingEnhancements ?? ''));
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.put(`${p}/`, { fingerprintingRules: fp, groupingEnhancements: enh });
+      toast('Grouping rules saved. They apply to new events.');
+      void qc.invalidateQueries({ queryKey: key });
+    } catch (x) {
+      setErr(x instanceof Error ? x.message : String(x));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Intro title="Issue grouping">
+        Events become one issue when their stack (or message) matches. These rules change that for this project, with Sentry’s syntax, so rules you already have carry over. They apply to events from now on.
+      </Intro>
+      {q.data && (
+        <form className="card set-card" onSubmit={(e) => void save(e)}>
+          <label className="field">
+            <span className="field-l">Fingerprint rules</span>
+            <textarea className="input mono rules" rows={7} value={fp} onChange={(e) => setFp(e.target.value)} placeholder={FP_EXAMPLE} disabled={!me.user.isAdmin} spellCheck={false} />
+            <span className="field-hint">
+              <code>matcher:value … -&gt; fingerprint, …</code>. Matchers: <code>error.type</code>, <code>error.value</code>, <code>message</code>, <code>stack.function</code>, <code>stack.module</code>, <code>stack.abs_path</code>,{' '}
+              <code>stack.package</code>, <code>app</code>, <code>level</code>, <code>logger</code>, <code>release</code>, <code>tags.*</code>; <code>!</code> negates. The first match wins over the SDK’s fingerprint;{' '}
+              <code>{'{{ default }}'}</code> keeps the normal grouping and splits it further; <code>title=&quot;…&quot;</code> names the issue.
+            </span>
+          </label>
+          <label className="field">
+            <span className="field-l">Stack trace rules</span>
+            <textarea className="input mono rules" rows={6} value={enh} onChange={(e) => setEnh(e.target.value)} placeholder={ENH_EXAMPLE} disabled={!me.user.isAdmin} spellCheck={false} />
+            <span className="field-hint">
+              Applied after Sentry’s built-in rules. <code>+app</code> / <code>-app</code> decide which frames are your code; <code>-group</code> / <code>+group</code> take a frame out of (or into) the grouping;{' '}
+              <code>^-group</code> / <code>v-group</code> do it for the frames above or below.
+            </span>
+          </label>
+          {err && <p className="login-err">{err}</p>}
+          {me.user.isAdmin && (
+            <div className="set-actions">
+              <button className="btn primary" disabled={busy || !dirty}>
+                Save rules
+              </button>
+            </div>
+          )}
+        </form>
       )}
     </>
   );

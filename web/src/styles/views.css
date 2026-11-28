@@ -3687,3 +3687,9 @@ a.erow:hover {
 .merged-warn {
   padding: 10px 18px 14px;
 }
+.input.rules {
+  font-size: 12.5px;
+  line-height: 1.6;
+  resize: vertical;
+  white-space: pre;
+}

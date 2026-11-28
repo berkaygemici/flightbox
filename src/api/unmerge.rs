@@ -47,12 +47,12 @@ fn backfill(c: &Connection, grouper: &Grouper, issue: i64) -> anyhow::Result<()>
 
 async fn list(State(app): State<AppState>, caller: Caller, Path((org, issue)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
     caller.require("event:read")?;
-    let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
-    let processor = app.processor.clone();
+    let (project, id) = find_issue(&app, &caller, &org, &issue).await?;
+    let grouper = app.processor.grouper.for_project(&project.settings);
     let v = app
         .db
         .call(move |c| {
-            backfill(c, &processor.grouper, id)?;
+            backfill(c, &grouper, id)?;
             let mut st = c.prepare(
                 "SELECT primary_hash, COUNT(*), MAX(timestamp),
                         (SELECT x.event_id FROM events x WHERE x.issue_id = e.issue_id AND x.primary_hash = e.primary_hash ORDER BY x.timestamp DESC, x.id DESC LIMIT 1),
@@ -126,13 +126,13 @@ async fn unmerge(State(app): State<AppState>, caller: Caller, Path((org, issue))
     if hashes.is_empty() {
         return Ok(StatusCode::OK.into_response());
     }
-    let processor = app.processor.clone();
+    let grouper = app.processor.grouper.for_project(&project.settings);
     let user = caller.token.user_id;
     let slug = project.slug.clone();
     let out = app
         .db
         .call(move |c| {
-            backfill(c, &processor.grouper, id)?;
+            backfill(c, &grouper, id)?;
             let tx = c.transaction()?;
             let marks = vec!["?"; hashes.len()].join(",");
             let mut args: Vec<rusqlite::types::Value> = vec![id.into()];
@@ -153,7 +153,7 @@ async fn unmerge(State(app): State<AppState>, caller: Caller, Path((org, issue))
             )?;
             let event = unpack(&latest)?;
             let summary = summarize(&event);
-            let grouping = processor.grouper.group(&event);
+            let grouping = grouper.group(&event);
             let short: i64 = tx.query_row("UPDATE projects SET next_short_id = next_short_id + 1 WHERE id = ? RETURNING next_short_id - 1", [project_id], |r| r.get(0))?;
             tx.execute(
                 "INSERT INTO issues (project_id, short_id, title, culprit, level, type, platform, metadata, status, substatus, first_seen, last_seen, is_crash, grouping)

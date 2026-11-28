@@ -260,6 +260,16 @@ fn frame_culprit(f: &Value, platform: &str) -> Option<String> {
 }
 
 pub fn summarize(event: &Value) -> EventSummary {
+    let mut s = summarize_default(event);
+    // A server fingerprint rule with `title="…"` names the issue (Sentry's
+    // _apply_custom_title_if_needed, src/sentry/grouping/api.py).
+    if let Some(t) = event.pointer("/_fingerprint_info/matched_rule/attributes/title").and_then(Value::as_str) {
+        s.title = truncate(&crate::grouping::fingerprinting::expand_title(t, event), 200);
+    }
+    s
+}
+
+fn summarize_default(event: &Value) -> EventSummary {
     let platform = event.get("platform").and_then(Value::as_str).unwrap_or("other");
     let excs = exception_values(event);
     if let Some(exc) = excs.last() {

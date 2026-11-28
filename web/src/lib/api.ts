@@ -65,7 +65,7 @@ export interface Issue {
   firstRelease: { version: string } | null; lastRelease: { version: string } | null; metadata: Record<string, string>;
   stats: Record<string, [number, number][]>; platform: string | null;
   activity?: Activity[]; tags?: TagSummary[]; userReportCount?: number; latestEventId?: string | null;
-  grouping?: { variant: string; components: string[] };
+  grouping?: { variant: string; components: string[]; rule?: string | null };
   assignedTo?: { type: string; id: string; name: string; email: string } | null; priority?: string; numComments?: number;
   annotations?: { id: string; url: string; displayName: string }[];
 }

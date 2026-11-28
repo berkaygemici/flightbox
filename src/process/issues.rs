@@ -265,7 +265,12 @@ pub fn save_event(conn: &mut Connection, e: &EventToSave) -> anyhow::Result<Save
                     release,
                     release,
                     e.is_crash as i64,
-                    json!({"variant": e.grouping.variant, "components": e.grouping.components}).to_string(),
+                    json!({
+                        "variant": e.grouping.variant,
+                        "components": e.grouping.components,
+                        "rule": e.event.pointer("/_fingerprint_info/matched_rule/text"),
+                    })
+                    .to_string(),
                 ],
             )?;
             is_new_issue = true;

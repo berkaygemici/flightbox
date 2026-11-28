@@ -1048,6 +1048,11 @@ function Aside({ issue }: { issue: Issue }) {
             Why these events are grouped <ChevronDown size={12} />
           </summary>
           <p className="faint small">Strategy: {issue.grouping.variant}</p>
+          {issue.grouping.rule && (
+            <p className="small">
+              By the project’s fingerprint rule <code>{issue.grouping.rule}</code>
+            </p>
+          )}
           <ul className="mono">
             {issue.grouping.components.slice(0, 24).map((c, i) => (
               <li key={i}>{c}</li>

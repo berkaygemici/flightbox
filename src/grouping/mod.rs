@@ -10,7 +10,11 @@
 //!   take part (`-group`, `^-group`, ...), applied with getsentry/ophio.
 //! * An SDK `fingerprint` replaces the default hashes; `{{ default }}` inside it salts them.
 
+pub mod fingerprinting;
 pub mod parameterize;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use md5::{Digest, Md5};
 use rust_ophio::enhancers::{Cache, Component, Enhancements, ExceptionData, Families, Frame};
@@ -19,8 +23,26 @@ use smol_str::SmolStr;
 
 const SENTRY_ENHANCEMENTS: &str = include_str!("sentry-enhancements.txt");
 
+/// Sentry's built-in stack trace rules, plus a project's own (`groupingEnhancements`) and
+/// fingerprint rules (`fingerprintingRules`) once [`Grouper::for_project`] made one. Cheap to
+/// clone.
+#[derive(Clone)]
 pub struct Grouper {
-    enhancements: Enhancements,
+    enhancements: Arc<Enhancements>,
+    fingerprints: Arc<Vec<fingerprinting::Rule>>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+/// Parsed rules per project rules text, and ophio's rule cache.
+struct Shared {
+    cache: Cache,
+    projects: HashMap<(String, String), Grouper>,
+}
+
+/// A project's grouping settings, as Sentry's project API names them.
+pub fn project_rules(settings: &Value) -> (String, String) {
+    let get = |k: &str| settings.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    (get("fingerprintingRules"), get("groupingEnhancements"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +73,57 @@ impl Grouper {
         let mut cache = Cache::new(1000);
         let enhancements =
             Enhancements::parse(SENTRY_ENHANCEMENTS, &mut cache).expect("bundled enhancements parse");
-        Grouper { enhancements }
+        Grouper {
+            enhancements: Arc::new(enhancements),
+            fingerprints: Arc::new(Vec::new()),
+            shared: Arc::new(Mutex::new(Shared { cache, projects: HashMap::new() })),
+        }
+    }
+
+    /// This grouper with a project's rules added: stack trace rules after Sentry's built-in ones
+    /// (later rules win, as a project's rules extend Sentry's base config), and fingerprint rules.
+    pub fn with_rules(&self, fingerprinting: &str, enhancements: &str) -> Result<Grouper, String> {
+        if fingerprinting.trim().is_empty() && enhancements.trim().is_empty() {
+            return Ok(self.clone());
+        }
+        let key = (fingerprinting.to_string(), enhancements.to_string());
+        let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(g) = shared.projects.get(&key) {
+            return Ok(g.clone());
+        }
+        let fingerprints = fingerprinting::parse(fingerprinting).map_err(|e| format!("fingerprint rules, {e}"))?;
+        let mut rules: Vec<_> = self.enhancements.rules().cloned().collect();
+        for (n, line) in enhancements.lines().enumerate() {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with('#') {
+                continue;
+            }
+            let custom = Enhancements::parse(l, &mut shared.cache).map_err(|e| format!("stack trace rules, line {}: {e}", n + 1))?;
+            rules.extend(custom.rules().cloned());
+        }
+        let g = Grouper { enhancements: Arc::new(Enhancements::new(rules)), fingerprints: Arc::new(fingerprints), shared: self.shared.clone() };
+        if shared.projects.len() > 256 {
+            shared.projects.clear();
+        }
+        shared.projects.insert(key, g.clone());
+        Ok(g)
+    }
+
+    /// The grouper for a project's settings; rules that no longer parse are ignored (they are
+    /// checked when saved).
+    pub fn for_project(&self, settings: &Value) -> Grouper {
+        let (fp, enh) = project_rules(settings);
+        self.with_rules(&fp, &enh).unwrap_or_else(|e| {
+            tracing::warn!("grouping rules ignored: {e}");
+            self.clone()
+        })
+    }
+
+    /// Everything that changes the event before grouping: classification (in-app, categories)
+    /// and then the fingerprint rules, which may match on in-app.
+    pub fn prepare(&self, event: &mut Value) {
+        self.classify(event);
+        fingerprinting::apply(&self.fingerprints, event);
     }
 
     /// Applies Sentry's classifier rules to every stack trace in the event: sets `in_app` where a
@@ -320,11 +392,11 @@ fn hash_values(values: impl IntoIterator<Item = String>) -> String {
     hex::encode(h.finalize())
 }
 
-fn is_default_var(v: &str) -> bool {
+pub(crate) fn is_default_var(v: &str) -> bool {
     matches!(v.trim(), "{{ default }}" | "{{default}}")
 }
 
-fn resolve_fingerprint_var(v: &str, event: &Value) -> String {
+pub(crate) fn resolve_fingerprint_var(v: &str, event: &Value) -> String {
     let inner = v.trim().strip_prefix("{{").and_then(|s| s.strip_suffix("}}")).map(str::trim);
     let Some(var) = inner else {
         return v.to_string();
@@ -337,9 +409,26 @@ fn resolve_fingerprint_var(v: &str, event: &Value) -> String {
         "level" => event.get("level").and_then(Value::as_str).map(str::to_string),
         "logger" => event.get("logger").and_then(Value::as_str).map(str::to_string),
         "transaction" => event.get("transaction").and_then(Value::as_str).map(str::to_string),
-        "function" | "stack.function" | "module" | "stack.module" | "package" | "stack.package" => {
+        "function" | "stack.function" | "module" | "stack.module" => {
             let key = var.trim_start_matches("stack.");
             crash_frame(event).and_then(|f| f.get(key).and_then(Value::as_str).map(str::to_string))
+        }
+        // The last path segment, as Sentry does.
+        "package" | "stack.package" => crash_frame(event)
+            .and_then(|f| f.get("package").and_then(Value::as_str).map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string())),
+        "path" | "stack.abs_path" => crash_frame(event).and_then(|f| f.get("abs_path").or_else(|| f.get("filename")).and_then(Value::as_str).map(str::to_string)),
+        "stack.filename" => crash_frame(event).and_then(|f| f.get("filename").or_else(|| f.get("abs_path")).and_then(Value::as_str).map(str::to_string)),
+        t if t.starts_with("tags.") => {
+            let want = &t[5..];
+            let v = match event.get("tags") {
+                Some(Value::Object(o)) => o.get(want).and_then(Value::as_str).map(str::to_string),
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .find(|p| p.get(0).and_then(Value::as_str) == Some(want))
+                    .and_then(|p| p.get(1).and_then(Value::as_str).map(str::to_string)),
+                _ => None,
+            };
+            return v.unwrap_or_else(|| format!("<no-value-for-tag-{want}>"));
         }
         _ => None,
     };

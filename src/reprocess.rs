@@ -80,8 +80,14 @@ pub async fn run(app: &Arc<App>, job: &Job) -> anyhow::Result<()> {
     let managed_result = managed::symbolicate_managed(&mut event, &p.store, &p.ppdb);
     let mut missing = managed_result.missing;
     missing.extend(crate::process::missing_native_debug_ids_pub(&event));
-    p.grouper.classify(&mut event);
-    let grouping = p.grouper.group(&event);
+    let settings = app
+        .db
+        .call(move |c| Ok(crate::db::project_by_id(c, project_id)?.map(|p| p.settings)))
+        .await?
+        .unwrap_or_default();
+    let grouper = p.grouper.for_project(&settings);
+    grouper.prepare(&mut event);
+    let grouping = grouper.group(&event);
     let summary = normalize::summarize(&event);
     let tags = normalize::derive_tags(&event);
     let tags_json = Value::Object(tags.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect());

@@ -42,7 +42,8 @@ container: the engine Sentry itself uses, so a crash shows the same stack it wou
 - **Grouping** – Sentry's strategies (app/system variants, exception chains, threads, messages
   with parameterization, SDK fingerprints) with Sentry's own stack trace rules, applied with
   [ophio](https://github.com/getsentry/ophio). Issue states: resolved, resolved in a release or
-  the next release, ignored until a time / count / user count / escalation, regressions, merges.
+  the next release, ignored until a time / count / user count / escalation, regressions, merges and
+  unmerge; per-project fingerprint and stack trace rules in Sentry's syntax ([docs/grouping.md](docs/grouping.md)).
 - **Release health** – sessions, crash-free sessions and users per release and environment.
 - **Alerts** – new issue, regression, crash, frequency, crash-free drop; delivered by email, to
   Discord, Slack, Microsoft Teams, Google Chat, Mattermost, Telegram, PagerDuty, or your own

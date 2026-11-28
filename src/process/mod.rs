@@ -221,8 +221,9 @@ impl Processor {
         missing.extend(missing_native_debug_ids_pub(event));
         // Before anything is stored or derived from the event (tags, users, grouping).
         scrub::scrub_event(event, &scrub::ScrubConfig::from_project_settings(&project.settings));
-        self.grouper.classify(event);
-        let grouping = self.grouper.group(event);
+        let grouper = self.grouper.for_project(&project.settings);
+        grouper.prepare(event);
+        let grouping = grouper.group(event);
         let summary = summarize(event);
         let tags = derive_tags(event);
         let ukey = user_key(event);

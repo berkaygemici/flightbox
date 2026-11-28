@@ -38,6 +38,9 @@ pub fn project_json(p: &ProjectRow, created: i64) -> Value {
         "eventRetentionDays": p.event_retention_days,
         "minidumpRetentionDays": p.minidump_retention_days,
         "settings": p.settings,
+        // Sentry's project options for grouping (stack trace and fingerprint rules).
+        "groupingEnhancements": p.settings.get("groupingEnhancements").and_then(Value::as_str).unwrap_or(""),
+        "fingerprintingRules": p.settings.get("fingerprintingRules").and_then(Value::as_str).unwrap_or(""),
     })
 }
 
@@ -172,7 +175,8 @@ async fn project_detail(State(app): State<AppState>, caller: Caller, Path((org, 
 }
 
 /// `PUT /projects/{org}/{project}/`: name, platform, retention, and the `settings` object
-/// (`spike_protection`, `scrubbing`, `inbound_filters`). Unknown settings keys are refused.
+/// (`spike_protection`, `scrubbing`, `inbound_filters`), and the grouping rules
+/// `fingerprintingRules` / `groupingEnhancements`. Unknown settings keys are refused.
 async fn update_project(
     State(app): State<AppState>,
     caller: Caller,
@@ -198,6 +202,20 @@ async fn update_project(
                 other => return Err(ApiError::bad_request(format!("unknown setting {other}"))),
             }
         }
+    }
+    // Grouping rules, under Sentry's project option names; checked by parsing them.
+    for k in ["fingerprintingRules", "groupingEnhancements"] {
+        if let Some(v) = body.get(k) {
+            let text = v.as_str().ok_or_else(|| ApiError::bad_request(format!("{k} must be a string")))?;
+            if text.len() > 64 * 1024 {
+                return Err(ApiError::bad_request(format!("{k} is too long")));
+            }
+            settings[k] = json!(text);
+        }
+    }
+    {
+        let (fp, enh) = crate::grouping::project_rules(&settings);
+        app.processor.grouper.with_rules(&fp, &enh).map_err(ApiError::bad_request)?;
     }
     let days = |k: &str, max: i64| -> Result<Option<i64>, ApiError> {
         match body.get(k) {
