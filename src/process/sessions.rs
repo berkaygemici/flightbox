@@ -155,6 +155,48 @@ pub fn release_health(
     })
 }
 
+/// Release adoption over the last 24 hours, as Sentry computes it
+/// (src/sentry/release_health/metrics.py, get_release_adoption): the release's share of the
+/// project's players (`adoption`) and sessions (`sessions_adoption`), in percent.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Adoption {
+    pub adoption: Option<f64>,
+    pub sessions_adoption: Option<f64>,
+    pub users_24h: i64,
+    pub sessions_24h: i64,
+    pub project_users_24h: i64,
+    pub project_sessions_24h: i64,
+}
+
+pub fn release_adoption(conn: &Connection, project_id: i64, release: &str, environment: Option<&str>, now_ms: i64) -> rusqlite::Result<Adoption> {
+    let env = environment.unwrap_or("");
+    let since = now_ms - 86_400_000;
+    // Sessions and distinct players, for one release or (release = '') the whole project.
+    let count = |rel: &str| -> rusqlite::Result<(i64, i64)> {
+        conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM app_sessions WHERE project_id = ?1 AND (?2 = '' OR release = ?2) AND (?3 = '' OR environment = ?3) AND started >= ?4)
+                  + (SELECT COALESCE(SUM(exited + errored + abnormal + unhandled + crashed), 0) FROM session_aggregates
+                     WHERE project_id = ?1 AND (?2 = '' OR release = ?2) AND (?3 = '' OR environment = ?3) AND bucket >= ?4 / 1000),
+                    (SELECT COUNT(*) FROM (
+                        SELECT did FROM app_sessions WHERE project_id = ?1 AND (?2 = '' OR release = ?2) AND (?3 = '' OR environment = ?3) AND started >= ?4 AND did IS NOT NULL
+                        UNION SELECT did FROM session_aggregates WHERE project_id = ?1 AND (?2 = '' OR release = ?2) AND (?3 = '' OR environment = ?3) AND bucket >= ?4 / 1000 AND did != ''))",
+            params![project_id, rel, env, since],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    };
+    let (sessions, users) = count(release)?;
+    let (all_sessions, all_users) = count("")?;
+    let pct = |part: i64, total: i64| (part > 0 && total > 0).then(|| part as f64 * 100.0 / total as f64);
+    Ok(Adoption {
+        adoption: pct(users, all_users),
+        sessions_adoption: pct(sessions, all_sessions),
+        users_24h: users,
+        sessions_24h: sessions,
+        project_users_24h: all_users,
+        project_sessions_24h: all_sessions,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

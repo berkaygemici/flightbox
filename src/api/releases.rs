@@ -64,6 +64,7 @@ fn release_json(c: &Connection, release_id: i64, health_since_ms: Option<i64>) -
             let h = release_health(c, pid, &version, None, since)?;
             p["hasHealthData"] = json!(h.sessions > 0);
             p["healthData"] = serde_json::to_value(&h).unwrap_or(Value::Null);
+            add_adoption(&mut p["healthData"], &crate::process::sessions::release_adoption(c, pid, &version, None, now_ms())?);
         }
         projects.push(p);
     }
@@ -259,6 +260,16 @@ struct ListQuery {
 }
 
 /// `24h`, `14d`, `90m` → milliseconds.
+/// Adoption in Sentry's field names (src/sentry/api/serializers/models/release.py).
+fn add_adoption(health: &mut Value, a: &crate::process::sessions::Adoption) {
+    health["adoption"] = json!(a.adoption);
+    health["sessionsAdoption"] = json!(a.sessions_adoption);
+    health["totalUsers24h"] = json!(a.users_24h);
+    health["totalSessions24h"] = json!(a.sessions_24h);
+    health["totalProjectUsers24h"] = json!(a.project_users_24h);
+    health["totalProjectSessions24h"] = json!(a.project_sessions_24h);
+}
+
 pub fn period_ms(p: Option<&str>, default_ms: i64) -> i64 {
     let Some(p) = p else { return default_ms };
     let (n, unit) = p.split_at(p.len().saturating_sub(1));
@@ -490,9 +501,14 @@ async fn project_release_health(
     let pid = p.id;
     let h = app
         .db
-        .call(move |c| Ok(release_health(c, pid, &version, env.as_deref(), since)?))
+        .call(move |c| {
+            let h = release_health(c, pid, &version, env.as_deref(), since)?;
+            let mut v = serde_json::to_value(h).unwrap_or(Value::Null);
+            add_adoption(&mut v, &crate::process::sessions::release_adoption(c, pid, &version, env.as_deref(), now_ms())?);
+            Ok(v)
+        })
         .await?;
-    Ok(Json(serde_json::to_value(h).map_err(anyhow::Error::from)?))
+    Ok(Json(h))
 }
 
 #[cfg(test)]

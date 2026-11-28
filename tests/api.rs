@@ -237,3 +237,27 @@ async fn overview_lists_the_newest_release_first() {
     let versions: Vec<&str> = v["releases"].as_array().unwrap().iter().map(|r| r["version"].as_str().unwrap()).collect();
     assert_eq!(versions, vec!["my-game@1.1.0", "my-game@1.0.0"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn release_adoption_over_the_last_day() {
+    let t = TestApp::new();
+    let now = flightbox::process::normalize::iso_ms(flightbox::db::now_ms());
+    // The build script creates the releases (sentry-cli releases new).
+    for v in ["g@1.0", "g@1.1"] {
+        t.api("POST", "/api/0/organizations/studio/releases/", Some(json!({"version": v, "projects": ["my-game"]}))).await;
+    }
+    // Three players: two on 1.1 (three sessions), one still on 1.0.
+    for (sid, did, rel) in [("s1", "p1", "g@1.1"), ("s2", "p1", "g@1.1"), ("s3", "p2", "g@1.1"), ("s4", "p3", "g@1.0")] {
+        let payload = json!({"sid": sid, "did": did, "started": now, "timestamp": now, "status": "exited", "errors": 0, "attrs": {"release": rel, "environment": "production"}});
+        t.send_envelope(format!("{{}}\n{{\"type\":\"session\"}}\n{payload}\n").into_bytes()).await;
+    }
+    t.drain().await;
+    let (_, v) = t.api("GET", "/api/0/projects/studio/my-game/releases/g@1.1/health/", None).await;
+    assert_eq!((v["totalSessions24h"].clone(), v["totalProjectSessions24h"].clone()), (json!(3), json!(4)));
+    assert_eq!((v["totalUsers24h"].clone(), v["totalProjectUsers24h"].clone()), (json!(2), json!(3)));
+    assert!((v["sessionsAdoption"].as_f64().unwrap() - 75.0).abs() < 1e-9, "{v}");
+    assert!((v["adoption"].as_f64().unwrap() - 66.666).abs() < 0.01, "{v}");
+    let (_, list) = t.api("GET", "/api/0/projects/studio/my-game/releases/?statsPeriod=24h", None).await;
+    let old = list.as_array().unwrap().iter().find(|r| r["version"] == "g@1.0").unwrap();
+    assert!((old["projects"][0]["healthData"]["sessionsAdoption"].as_f64().unwrap() - 25.0).abs() < 1e-9);
+}

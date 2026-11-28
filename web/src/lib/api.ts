@@ -89,6 +89,7 @@ export interface Event {
 export interface Health {
   sessions: number; crashed: number; abnormal: number; unhandled: number; errored: number; users: number; crashed_users: number;
   crash_free_sessions: number | null; crash_free_users: number | null;
+  adoption?: number | null; sessionsAdoption?: number | null; totalUsers24h?: number; totalSessions24h?: number;
 }
 export interface Release {
   version: string; shortVersion: string; dateCreated: string; dateReleased: string | null; newGroups: number; commitCount: number;

@@ -45,6 +45,7 @@ export function Releases() {
             <span>Release</span>
             <span>Crash-free sessions</span>
             <span>Crash-free players</span>
+            <span>Adoption (24h)</span>
             <span className="r">Sessions</span>
             <span className="r">New issues</span>
             <span>Last deploy</span>
@@ -86,6 +87,21 @@ export function Releases() {
                       <Meter value={h.crash_free_users} width={110} />
                       <b className={`num health-${healthTone(h.crash_free_users)}`}>{percent(h.crash_free_users)}</b>
                     </>
+                  ) : (
+                    <span className="faint">—</span>
+                  )}
+                </span>
+                <span className="rel-adopt">
+                  {h?.adoption ? (
+                    <Tip label={`${compact(h.totalUsers24h ?? 0)} players, ${compact(h.totalSessions24h ?? 0)} sessions in the last 24 hours`}>
+                      <span className="rel-adopt-in">
+                        <span className="adopt-bar">
+                          <motion.span initial={{ width: 0 }} animate={{ width: `${Math.min(100, h.adoption)}%` }} transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }} />
+                        </span>
+                        <b className="num">{h.adoption.toFixed(h.adoption < 10 ? 1 : 0)}%</b>
+                        <span className="faint small">of players</span>
+                      </span>
+                    </Tip>
                   ) : (
                     <span className="faint">—</span>
                   )}

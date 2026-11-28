@@ -73,6 +73,8 @@ export function ReleaseDetail({ version }: { version: string }) {
         <HealthCard label="Crash-free players" value={h?.crash_free_users} sub={h ? `${compact(h.crashed_users)} of ${compact(h.users)} players crashed` : ''} />
         <div className="card rel-counts">
           {[
+            ['Players (24h)', h?.adoption != null ? `${h.adoption.toFixed(1)}%` : undefined],
+            ['Sessions (24h)', h?.sessionsAdoption != null ? `${h.sessionsAdoption.toFixed(1)}%` : undefined],
             ['Sessions', h?.sessions],
             ['Players', h?.users],
             ['Errored', h?.errored],
@@ -82,7 +84,7 @@ export function ReleaseDetail({ version }: { version: string }) {
           ].map(([k, val]) => (
             <div key={k as string}>
               <span className="eyebrow">{k}</span>
-              <b className="num">{val === undefined ? '—' : compact(val as number)}</b>
+              <b className="num">{val === undefined ? '—' : typeof val === 'string' ? val : compact(val as number)}</b>
             </div>
           ))}
         </div>
