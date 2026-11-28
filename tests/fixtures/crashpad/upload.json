@@ -1,0 +1,19 @@
+{
+ "body_len": 265958,
+ "headers": [
+  [
+   "content-encoding",
+   "gzip"
+  ],
+  [
+   "content-type",
+   "multipart/form-data; boundary=---MultipartBoundary-HYbUYPiEbPSW9yUpRX9Tjqod6ssWEb6p---"
+  ],
+  [
+   "user-agent",
+   "Crashpad/0.8.0 WinHTTP/5.1.2600.2180"
+  ]
+ ],
+ "method": "POST",
+ "uri": "/api/1/minidump/?sentry_client=sentry.native.unity/0.16.1&sentry_key={key}&guid=20fe68a3-90ff-429b-ba1c-e3b74e74d688"
+}

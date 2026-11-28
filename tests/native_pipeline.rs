@@ -100,3 +100,37 @@ async fn crashpad_upload_becomes_a_symbolicated_crash_issue() {
     // The minidump expires before the event: it holds pieces of the player's memory.
     assert!(t.query_i64("SELECT expires_at - created_at FROM attachments") <= 30 * 86400 + 5);
 }
+
+/// The request crashpad itself sent (Crashpad/0.8.0 over WinHTTP, from the crashlab Windows
+/// player under Wine): gzip-compressed, chunked multipart with `guid`, sentry-native's
+/// `__sentry-event` / breadcrumbs and the minidump.
+#[tokio::test(flavor = "multi_thread")]
+async fn real_crashpad_upload() {
+    let url = fake_symbolicator().await;
+    let t = TestApp::with_config(|c| {
+        c.symbolicator = Some(flightbox::process::native::SymbolicatorConfig {
+            url,
+            store_path: "/difs".into(),
+            public_sources: true,
+            timeout: std::time::Duration::from_secs(10),
+        })
+    });
+    let meta: Value = serde_json::from_slice(&std::fs::read(format!("{FIXTURES}/crashpad/upload.json")).unwrap()).unwrap();
+    let uri = meta["uri"].as_str().unwrap().replace("{key}", &t.public_key).replace("/api/1/", &format!("/api/{}/", t.project_id));
+    let mut req = Request::post(uri);
+    for h in meta["headers"].as_array().unwrap() {
+        req = req.header(h[0].as_str().unwrap(), h[1].as_str().unwrap());
+    }
+    let body = std::fs::read(format!("{FIXTURES}/crashpad/upload.body")).unwrap();
+    let (status, _, resp) = t.request(req.body(Body::from(body)).unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
+    assert_eq!(String::from_utf8(resp).unwrap(), "c8c91231-e89c-43ca-edcc-7a51b1bd2878");
+    assert_eq!(t.drain().await, 1);
+    let ev = t.event_json("c8c91231e89c43caedcc7a51b1bd2878");
+    assert_eq!(ev["sdk"]["name"], "sentry.native.unity");
+    assert_eq!(ev["level"], "fatal");
+    assert_eq!(ev["breadcrumbs"]["values"].as_array().unwrap().len(), 7);
+    assert_eq!(ev["exception"]["values"][0]["mechanism"]["type"], "minidump");
+    let size = t.query_i64("SELECT size FROM attachments WHERE attachment_type = 'event.minidump'");
+    assert!(size > 60_000_000, "the whole minidump arrived ({size} bytes)");
+}
