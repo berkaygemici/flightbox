@@ -261,3 +261,22 @@ async fn release_adoption_over_the_last_day() {
     let old = list.as_array().unwrap().iter().find(|r| r["version"] == "g@1.0").unwrap();
     assert!((old["projects"][0]["healthData"]["sessionsAdoption"].as_f64().unwrap() - 25.0).abs() < 1e-9);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_tags_for_search_autocomplete() {
+    let t = TestApp::new();
+    for f in ["exception", "nullref", "anr"] {
+        t.send_envelope(fixture(&format!("crashlab-mac/{f}.envelope"))).await;
+    }
+    t.drain().await;
+    let (s, keys) = t.api("GET", "/api/0/projects/studio/my-game/tags/", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let os = keys.as_array().unwrap().iter().find(|k| k["key"] == "os.name").expect("os.name is a key");
+    assert_eq!(os["uniqueValues"], 1);
+    assert_eq!(os["totalValues"], 3);
+    let (_, vals) = t.api("GET", "/api/0/projects/studio/my-game/tags/os.name/values/?query=MAC", None).await;
+    assert_eq!(vals[0]["value"], "macOS");
+    assert_eq!(vals[0]["count"], 3);
+    let (_, none) = t.api("GET", "/api/0/projects/studio/my-game/tags/os.name/values/?query=windows", None).await;
+    assert_eq!(none, json!([]));
+}

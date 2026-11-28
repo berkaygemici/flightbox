@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { Check as CheckIcon, ChevronDown, EyeOff, GitMerge, Layers, Search, X } from 'lucide-react';
+import { Check as CheckIcon, ChevronDown, EyeOff, GitMerge, Layers, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, type Issue, type Overview, type Page } from '../lib/api';
@@ -13,6 +13,7 @@ import { toast } from '../components/Toasts';
 import { Check, Empty, LevelMark, Menu, MenuItem, MenuLabel, MenuSep, Picker, Skeleton, Tabs, Ticker, Tip } from '../components/ui';
 import { AssignMenu, AssigneeAvatar, PriorityMark, PriorityMenu } from '../components/Collab';
 import { ViewsMenu, useSavedViews, type SavedView } from '../components/SavedViews';
+import { IssueSearch } from '../components/IssueSearch';
 import { UserRound, Flag } from 'lucide-react';
 
 const TABS = [
@@ -85,13 +86,11 @@ export function Issues() {
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cursor, setCursor] = useState(-1);
-  const [text, setText] = useState(search);
   const searchRef = useRef<HTMLInputElement>(null);
   const known = useRef<Map<string, string> | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const now = useNow(5000);
 
-  useEffect(() => setText(search), [search]);
   useEffect(() => {
     setSelected(new Set());
     setCursor(-1);
@@ -250,31 +249,7 @@ export function Issues() {
             ...starred.map((v) => ({ key: `view:${v.id}` as TabKey, label: v.name })),
           ]}
         />
-        <form
-          className="search"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setQuery({ query: text.trim() || null });
-            searchRef.current?.blur();
-          }}
-        >
-          <Search size={15} className="search-ic" />
-          <input
-            ref={searchRef}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => e.key === 'Escape' && (setText(search), e.currentTarget.blur())}
-            placeholder="Search  ·  release:1.2  os.name:Windows  is:crash"
-            spellCheck={false}
-          />
-          {search ? (
-            <button type="button" className="search-clear" aria-label="Clear search" onClick={() => setQuery({ query: null })}>
-              <X size={14} />
-            </button>
-          ) : (
-            <span className="kbd">/</span>
-          )}
-        </form>
+        <IssueSearch ref={searchRef} value={search} onSearch={(q) => setQuery({ query: q || null })} />
         <Picker label="Sort by" value={sort} options={SORTS} onChange={(v) => setQuery({ sort: v === 'date' ? null : v })} width={170} />
         <ViewsMenu current={{ query: [t.q, search].filter(Boolean).join(' '), sort, environment: env }} active={activeView} onOpen={openView} />
       </div>

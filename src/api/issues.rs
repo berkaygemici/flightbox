@@ -27,6 +27,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/0/organizations/{org}/issues/{issue}/", get(issue_detail).put(issue_update).delete(issue_delete))
         .route("/api/0/organizations/{org}/issues/{issue}/events/", get(issue_events))
         .route("/api/0/organizations/{org}/issues/{issue}/events/{event}/", get(issue_event))
+        .route("/api/0/projects/{org}/{project}/tags/", get(project_tags))
+        .route("/api/0/projects/{org}/{project}/tags/{key}/values/", get(project_tag_values))
         .route("/api/0/organizations/{org}/issues/{issue}/tags/", get(issue_tags))
         .route("/api/0/organizations/{org}/issues/{issue}/tags/{key}/values/", get(issue_tag_values))
         .route("/api/0/organizations/{org}/issues/{issue}/user-feedback/", get(issue_feedback))
@@ -897,6 +899,67 @@ async fn project_event(State(app): State<AppState>, caller: Caller, Path((org, s
         .await?
         .ok_or_else(|| ApiError::not_found("Event not found"))?;
     Ok(Json(v))
+}
+
+/// The project's tag keys with how many distinct values and events they have
+/// (Sentry's project tags endpoint, for search autocomplete).
+async fn project_tags(State(app): State<AppState>, caller: Caller, Path((org, slug)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
+    caller.require("event:read")?;
+    let p = project(&app, &caller, &org, &slug).await?;
+    let pid = p.id;
+    let v = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT t.key, COUNT(DISTINCT t.value), SUM(t.times_seen) FROM issue_tags t JOIN issues i ON i.id = t.issue_id
+                 WHERE i.project_id = ? AND i.merged_into IS NULL GROUP BY t.key ORDER BY SUM(t.times_seen) DESC LIMIT 200",
+            )?;
+            let rows = st
+                .query_map([pid], |r| {
+                    let key: String = r.get(0)?;
+                    Ok(json!({"key": key, "name": key, "uniqueValues": r.get::<_, i64>(1)?, "totalValues": r.get::<_, i64>(2)?}))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await?;
+    Ok(Json(Value::Array(v)))
+}
+
+#[derive(Deserialize)]
+struct TagValuesQuery {
+    query: Option<String>,
+}
+
+/// Values of one tag across the project, most seen first; `?query=` filters by substring.
+async fn project_tag_values(
+    State(app): State<AppState>,
+    caller: Caller,
+    Path((org, slug, key)): Path<(String, String, String)>,
+    Query(q): Query<TagValuesQuery>,
+) -> Result<Json<Value>, ApiError> {
+    caller.require("event:read")?;
+    let p = project(&app, &caller, &org, &slug).await?;
+    let pid = p.id;
+    let needle = q.query.unwrap_or_default().to_lowercase();
+    let v = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT t.value, SUM(t.times_seen), MIN(t.first_seen), MAX(t.last_seen) FROM issue_tags t JOIN issues i ON i.id = t.issue_id
+                 WHERE i.project_id = ? AND i.merged_into IS NULL AND t.key = ? AND (? = '' OR instr(lower(t.value), ?) > 0)
+                 GROUP BY t.value ORDER BY SUM(t.times_seen) DESC LIMIT 100",
+            )?;
+            let rows = st
+                .query_map(params![pid, key, needle, needle], |r| {
+                    let value: String = r.get(0)?;
+                    Ok(json!({"key": key, "value": value, "name": value, "count": r.get::<_, i64>(1)?, "firstSeen": iso(r.get(2)?), "lastSeen": iso(r.get(3)?)}))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await?;
+    Ok(Json(Value::Array(v)))
 }
 
 async fn issue_tags(State(app): State<AppState>, caller: Caller, Path((org, issue)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
