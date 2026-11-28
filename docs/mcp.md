@@ -59,7 +59,16 @@ bridges stdio to a server.
 | `get_event` | The same for a given event (`latest`, `oldest` or an id) |
 | `list_issue_events` | Recent events of an issue with release, environment, OS and device |
 | `get_release_health` | Crash-free sessions and players per release; for one release, the issues first seen in it |
-| `update_issue` | Resolve (now or in the next release), ignore until it escalates, or reopen |
+| `get_issue_tag_values` | How an issue's events split over one tag (OS, GPU, release, a custom tag) |
+| `get_issue_chart` | Events per hour or day for an issue, to see when it started or spiked |
+| `get_issue_activity` | Status changes, regressions, assignment, comments and linked tickets |
+| `find_related_issues` | Other issues with the same exception type or crashing in the same function |
+| `get_event_attachment` | An event's attachments: the tail of `Player.log` and other text, screenshots as images, the scene hierarchy as JSON; minidumps are only described |
+| `get_usage` | Accepted, filtered, rate-limited and client-dropped events per day |
+| `list_alert_rules` | The project's alert rules and where they deliver |
+| `update_issue` | Resolve (now or in the next release), ignore until it escalates, reopen, assign, set priority |
+| `add_issue_comment` | A comment on the issue's activity, visible to the team |
+| `link_issue` | A link from the issue to its ticket (GitHub, GitLab, Jira, Linear, any URL) |
 
 Answers are plain text written for a model to read. A tool that fails (an unknown issue, a token
 without the scope) answers with `isError` and the reason, so the assistant can correct itself.

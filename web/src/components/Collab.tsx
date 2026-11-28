@@ -1,7 +1,8 @@
 // Who owns an issue, how urgent it is, and what the team said about it.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check as CheckIcon, Pencil, Trash2, UserRound } from 'lucide-react';
+import * as Popover from '@radix-ui/react-popover';
+import { Check as CheckIcon, ExternalLink, Link2, Pencil, Trash2, UserRound, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { type FormEvent, type ReactElement, useState } from 'react';
 import { api, type Activity, type Member } from '../lib/api';
@@ -136,6 +137,8 @@ const activityText = (a: Activity): string => {
       return 'Unassigned';
     case 'set_priority':
       return `Priority set to ${String(d.priority)}`;
+    case 'create_issue':
+      return `Linked ${String(d.title ?? d.location ?? 'a ticket')}`;
     default:
       return a.type.replace(/^set_/, '').replace(/_/g, ' ');
   }
@@ -256,6 +259,87 @@ export function ActivityTab({ issueId, activity }: { issueId: string; activity: 
           })}
         </AnimatePresence>
       </ol>
+    </div>
+  );
+}
+
+// ---- Linked tickets (Sentry's issue `annotations`) ----------------------------------------------
+
+export interface IssueLink {
+  id: string;
+  url: string;
+  displayName: string;
+}
+
+export function IssueLinks({ issueId, links, onChange }: { issueId: string; links: IssueLink[]; onChange: () => void }) {
+  const { org } = useProject();
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState('');
+  const [title, setTitle] = useState('');
+  const base = `/organizations/${org}/issues/${issueId}/external-links/`;
+  async function add(e: FormEvent) {
+    e.preventDefault();
+    try {
+      const l = await api.post<IssueLink>(base, { url: url.trim(), ...(title.trim() ? { title: title.trim() } : {}) });
+      toast(`Linked ${l.displayName}`);
+      setUrl('');
+      setTitle('');
+      setOpen(false);
+      onChange();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: 'error' });
+    }
+  }
+  async function unlink(l: IssueLink) {
+    try {
+      await api.del(`${base}${l.id}/`);
+      toast(`Unlinked ${l.displayName}`);
+      onChange();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), { tone: 'error' });
+    }
+  }
+  return (
+    <div className="ilinks">
+      <AnimatePresence initial={false}>
+        {links.map((l) => (
+          <motion.span key={l.id} className="ilink" layout initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }}>
+            <a href={l.url} target="_blank" rel="noreferrer noopener">
+              <ExternalLink size={12} />
+              {l.displayName}
+            </a>
+            <button aria-label={`Unlink ${l.displayName}`} onClick={() => void unlink(l)}>
+              <X size={11} />
+            </button>
+          </motion.span>
+        ))}
+      </AnimatePresence>
+      <Popover.Root open={open} onOpenChange={setOpen}>
+        <Popover.Trigger asChild>
+          <button className="ilink-add">
+            <Link2 size={12} /> Link ticket
+          </button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content className="pop ilink-pop" align="start" sideOffset={6}>
+            <form onSubmit={(e) => void add(e)}>
+              <label className="field">
+                <span className="field-l">Ticket URL</span>
+                <input className="input" type="url" required autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/repo/issues/12" />
+              </label>
+              <label className="field">
+                <span className="field-l">
+                  Label <span className="faint">· optional</span>
+                </span>
+                <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Named from the URL for GitHub, GitLab, Jira, Linear" />
+              </label>
+              <button className="btn primary sm" disabled={!url.trim()}>
+                Link
+              </button>
+            </form>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
     </div>
   );
 }

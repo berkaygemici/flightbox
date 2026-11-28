@@ -319,6 +319,12 @@ fn tools() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {"issue": issue, "project": project, "text": {"type": "string"}}, "required": ["issue", "text"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
         }),
+        json!({
+            "name": "link_issue", "title": "Link an issue to a ticket",
+            "description": "Links an issue to a ticket elsewhere (a GitHub issue or pull request, a Jira or Linear ticket) so the team sees where the fix is tracked. Linking the same URL twice does nothing.",
+            "inputSchema": {"type": "object", "properties": {"issue": issue, "project": project, "url": {"type": "string", "description": "The ticket's http(s) URL"}, "title": {"type": "string", "description": "Optional label; defaults to e.g. \"GitHub owner/repo#12\""}}, "required": ["issue", "url"]},
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+        }),
     ]
 }
 
@@ -729,6 +735,16 @@ async fn call_text_tool(ctx: &Ctx<'_>, name: &str, args: &Value) -> Result<Strin
             let note = ctx.api(Method::POST, &format!("/api/0/organizations/{org}/issues/{}/comments/", issue["id"].as_str().unwrap_or("")), Some(json!({"text": text}))).await?;
             Ok(format!("Comment {} added to {}.", note["id"].as_str().unwrap_or("?"), issue["shortId"].as_str().unwrap_or("")))
         }
+        "link_issue" => {
+            let (org, issue) = resolve_issue(ctx, args).await?;
+            let url = arg(args, "url").ok_or("url is required")?;
+            let mut body = json!({"url": url});
+            if let Some(t) = arg(args, "title") {
+                body["title"] = json!(t);
+            }
+            let link = ctx.api(Method::POST, &format!("/api/0/organizations/{org}/issues/{}/external-links/", issue["id"].as_str().unwrap_or("")), Some(body)).await?;
+            Ok(format!("{} linked to {} ({}).", issue["shortId"].as_str().unwrap_or(""), link["displayName"].as_str().unwrap_or(""), link["url"].as_str().unwrap_or("")))
+        }
         _ => Err(format!("Unknown tool {name}")),
     }
 }
@@ -804,6 +820,9 @@ fn issue_text(i: &Value) -> String {
     );
     if let Some(n) = i["numComments"].as_i64().filter(|n| *n > 0) {
         out += &format!("- Comments: {n} (get_issue_activity)\n");
+    }
+    for l in i["annotations"].as_array().into_iter().flatten() {
+        out += &format!("- Linked: {} {}\n", l["displayName"].as_str().unwrap_or(""), l["url"].as_str().unwrap_or(""));
     }
     if let Some(c) = i["culprit"].as_str().filter(|c| !c.is_empty()) {
         out += &format!("- Culprit: {c}\n");

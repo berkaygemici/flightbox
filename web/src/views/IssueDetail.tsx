@@ -39,7 +39,7 @@ import { TimeChart } from '../components/charts';
 import { StackTrace } from '../components/StackTrace';
 import { toast } from '../components/Toasts';
 import { Empty, LevelMark, Loading, Menu, MenuItem, MenuLabel, MenuSep, Skeleton, Ticker, Tip } from '../components/ui';
-import { ActivityTab, AssignMenu, PriorityMark, PriorityMenu, initials } from '../components/Collab';
+import { ActivityTab, AssignMenu, IssueLinks, PriorityMark, PriorityMenu, initials } from '../components/Collab';
 import { AttachmentViewer, attachmentKind, type AttachmentRef } from '../components/AttachmentViewer';
 
 const shortRel = (v: string | undefined | null) => (v ? v.split('@').pop() : '');
@@ -192,6 +192,7 @@ export function IssueDetail({ id, tab }: { id: string; tab: string }) {
               {shortCulprit(issue.culprit)}
             </p>
           )}
+          <IssueLinks issueId={issue.id} links={issue.annotations ?? []} onChange={() => void qc.invalidateQueries({ queryKey: issueKey })} />
         </div>
         <div className="dactions">
           <PriorityMenu

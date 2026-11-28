@@ -377,6 +377,18 @@ ALTER TABLE issues ADD COLUMN assignee_id INTEGER REFERENCES users(id) ON DELETE
 ALTER TABLE issues ADD COLUMN priority TEXT;
 CREATE INDEX issues_by_assignee ON issues (assignee_id);
 "#,
+    // v5: links from an issue to tickets elsewhere (GitHub, Jira, Linear, ...).
+    r#"
+CREATE TABLE issue_links (
+    id INTEGER PRIMARY KEY,
+    issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    title TEXT,
+    user_id INTEGER,
+    created_at INTEGER NOT NULL,
+    UNIQUE (issue_id, url)
+);
+"#,
 ];
 
 #[derive(Clone)]

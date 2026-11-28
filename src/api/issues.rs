@@ -31,6 +31,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/0/organizations/{org}/issues/{issue}/tags/{key}/values/", get(issue_tag_values))
         .route("/api/0/organizations/{org}/issues/{issue}/hashes/", get(issue_hashes))
         .route("/api/0/organizations/{org}/issues/{issue}/user-feedback/", get(issue_feedback))
+        .route("/api/0/organizations/{org}/issues/{issue}/external-links/", get(list_links).post(create_link))
+        .route("/api/0/organizations/{org}/issues/{issue}/external-links/{link}/", axum::routing::delete(delete_link))
         .route("/api/0/organizations/{org}/issues/{issue}/comments/", get(list_notes).post(create_note))
         .route("/api/0/organizations/{org}/issues/{issue}/notes/", get(list_notes).post(create_note))
         .route("/api/0/organizations/{org}/issues/{issue}/comments/{note}/", axum::routing::put(update_note).delete(delete_note))
@@ -107,6 +109,14 @@ fn issue_json(c: &Connection, p: &ProjectRow, r: &rusqlite::Row, stats_period: &
     let priority = r.get::<_, Option<String>>(27)?.unwrap_or_else(|| default_priority(&level, is_crash).to_string());
     let assigned = actor_json(c, r.get(26)?)?;
     let comments: i64 = c.query_row("SELECT COUNT(*) FROM issue_activity WHERE issue_id = ? AND type = 'note'", [id], |r| r.get(0))?;
+    let annotations = {
+        let mut st = c.prepare_cached("SELECT id, url, title FROM issue_links WHERE issue_id = ? ORDER BY id")?;
+        st.query_map([id], |r| {
+            let url: String = r.get(1)?;
+            Ok(json!({"id": r.get::<_, i64>(0)?.to_string(), "url": url, "displayName": r.get::<_, Option<String>>(2)?.unwrap_or_else(|| link_label(&url))}))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
     Ok(json!({
         "id": id.to_string(),
         "shortId": short_id(&p.slug, r.get(1)?),
@@ -137,7 +147,7 @@ fn issue_json(c: &Connection, p: &ProjectRow, r: &rusqlite::Row, stats_period: &
         "isSubscribed": false,
         "assignedTo": assigned,
         "priority": priority,
-        "annotations": [],
+        "annotations": annotations,
         "numComments": comments,
     }))
 }
@@ -1308,5 +1318,87 @@ async fn delete_note(State(app): State<AppState>, caller: Caller, Path((org, iss
     let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
     note_owner_check(&app, &caller, id, note, true).await?;
     app.db.call(move |c| Ok(c.execute("DELETE FROM issue_activity WHERE id = ?", [note])?)).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// ---- External links (tickets in GitHub, Jira, Linear...; shown as Sentry's `annotations`) -------
+
+/// "GitHub #123", "Jira GAME-42", or the host for anything else.
+pub fn link_label(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let host = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
+    let path: Vec<&str> = rest.split(['/', '?', '#']).skip(1).filter(|s| !s.is_empty()).collect();
+    if host.ends_with("github.com") && path.len() >= 4 && matches!(path[2], "issues" | "pull") {
+        return format!("GitHub {}/{}#{}", path[0], path[1], path[3]);
+    }
+    if host.ends_with("gitlab.com") {
+        if let Some(i) = path.iter().position(|p| *p == "issues" || *p == "merge_requests") {
+            if let Some(n) = path.get(i + 1) {
+                return format!("GitLab #{n}");
+            }
+        }
+    }
+    if host.ends_with("atlassian.net") || path.first() == Some(&"browse") {
+        if let Some(key) = path.iter().rev().find(|p| p.contains('-') && p.chars().any(|c| c.is_ascii_digit()) && p.chars().next().is_some_and(|c| c.is_ascii_uppercase())) {
+            return format!("Jira {key}");
+        }
+    }
+    if host == "linear.app" && path.len() >= 3 && path[1] == "issue" {
+        return format!("Linear {}", path[2]);
+    }
+    host
+}
+
+fn link_json(r: &rusqlite::Row) -> rusqlite::Result<Value> {
+    let url: String = r.get(1)?;
+    Ok(json!({"id": r.get::<_, i64>(0)?.to_string(), "url": url, "displayName": r.get::<_, Option<String>>(2)?.unwrap_or_else(|| link_label(&url)), "dateCreated": iso(r.get(3)?)}))
+}
+
+async fn list_links(State(app): State<AppState>, caller: Caller, Path((org, issue)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
+    caller.require("event:read")?;
+    let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
+    let v = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT id, url, title, created_at FROM issue_links WHERE issue_id = ? ORDER BY id")?;
+            Ok(st.query_map([id], link_json)?.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
+    Ok(Json(Value::Array(v)))
+}
+
+async fn create_link(State(app): State<AppState>, caller: Caller, Path((org, issue)): Path<(String, String)>, Json(body): Json<Value>) -> Result<Response, ApiError> {
+    caller.require("event:write")?;
+    let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
+    let url = body.get("url").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 2000 || url.contains(char::is_whitespace) {
+        return Err(ApiError::bad_request("url must be an http(s) link"));
+    }
+    let title = body.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(200).collect::<String>());
+    let user = caller.token.user_id;
+    let v = app
+        .db
+        .call(move |c| {
+            let n = c.execute(
+                "INSERT OR IGNORE INTO issue_links (issue_id, url, title, user_id, created_at) VALUES (?, ?, ?, ?, ?)",
+                params![id, url, title, user, now_s()],
+            )?;
+            if n == 1 {
+                // Sentry's CREATE_ISSUE activity: an external issue was linked.
+                add_activity(c, id, "create_issue", json!({"location": url, "title": title.clone().unwrap_or_else(|| link_label(&url))}), user)?;
+            }
+            Ok(c.query_row("SELECT id, url, title, created_at FROM issue_links WHERE issue_id = ? AND url = ?", params![id, url], link_json)?)
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(v)).into_response())
+}
+
+async fn delete_link(State(app): State<AppState>, caller: Caller, Path((org, issue, link)): Path<(String, String, i64)>) -> Result<Response, ApiError> {
+    caller.require("event:write")?;
+    let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
+    let n = app.db.call(move |c| Ok(c.execute("DELETE FROM issue_links WHERE id = ? AND issue_id = ?", params![link, id])?)).await?;
+    if n == 0 {
+        return Err(ApiError::not_found("link not found"));
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }

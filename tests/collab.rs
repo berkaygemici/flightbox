@@ -120,3 +120,39 @@ async fn comments() {
     let (s, _) = t.api_with_token("POST", &notes, Some(json!({"text": "from CI"})), &t.org_token.clone()).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn external_links() {
+    let (t, _, member_token) = app_with_issues().await;
+    let links = "/api/0/organizations/studio/issues/MY-GAME-1/external-links/";
+    let (s, gh) = t.api("POST", links, Some(json!({"url": "https://github.com/studio/game/issues/42"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{gh}");
+    assert_eq!(gh["displayName"], "GitHub studio/game#42");
+    let (_, jira) = t.api("POST", links, Some(json!({"url": "https://studio.atlassian.net/browse/GAME-7"}))).await;
+    assert_eq!(jira["displayName"], "Jira GAME-7");
+    let (_, own) = t.api("POST", links, Some(json!({"url": "https://tracker.example/t/9", "title": "Inventory rewrite"}))).await;
+    assert_eq!(own["displayName"], "Inventory rewrite");
+    // The same URL twice is one link and one activity entry.
+    let (s, again) = t.api("POST", links, Some(json!({"url": "https://github.com/studio/game/issues/42"}))).await;
+    assert_eq!((s, again["id"].clone()), (StatusCode::CREATED, gh["id"].clone()));
+    for bad in ["javascript:alert(1)", "github.com/x", "https://a b"] {
+        let (s, _) = t.api("POST", links, Some(json!({"url": bad}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Shown on the issue as Sentry's annotations, and in its activity.
+    let (_, issue) = t.api("GET", ISSUE, None).await;
+    let names: Vec<&str> = issue["annotations"].as_array().unwrap().iter().map(|a| a["displayName"].as_str().unwrap()).collect();
+    assert_eq!(names, ["GitHub studio/game#42", "Jira GAME-7", "Inventory rewrite"]);
+    let created = issue["activity"].as_array().unwrap().iter().filter(|a| a["type"] == "create_issue").count();
+    assert_eq!(created, 3);
+
+    // Members can unlink; a read-only token cannot link.
+    let (s, _) = t.api_with_token("DELETE", &format!("{links}{}/", jira["id"].as_str().unwrap()), None, &member_token).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, list) = t.api("GET", links, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    let ro = flightbox::api::tokens::create_token(&t.app.db.lock(), None, "ro", "event:read project:read org:read").unwrap();
+    let (s, _) = t.api_with_token("POST", links, Some(json!({"url": "https://github.com/studio/game/issues/43"})), &ro).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}

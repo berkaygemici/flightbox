@@ -65,6 +65,7 @@ export interface Issue {
   activity?: Activity[]; tags?: TagSummary[]; userReportCount?: number; latestEventId?: string | null;
   grouping?: { variant: string; components: string[] };
   assignedTo?: { type: string; id: string; name: string; email: string } | null; priority?: string; numComments?: number;
+  annotations?: { id: string; url: string; displayName: string }[];
 }
 export interface Activity { id: string; type: string; data: Record<string, unknown>; dateCreated: string; user?: { id: string; name: string | null; email: string | null } | null }
 export interface TagSummary { key: string; totalValues: number; uniqueValues: number; topValues: { value: string; count: number }[] }
