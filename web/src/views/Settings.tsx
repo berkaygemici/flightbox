@@ -1,14 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Check as CheckIcon, Copy, FileCode2, KeyRound, Plus, Send, Shield, Trash2, UserPlus, Users, Webhook, type LucideIcon } from 'lucide-react';
+import { Bell, Check as CheckIcon, Copy, FileCode2, KeyRound, Plus, Shield, Trash2, UserPlus, Users, Webhook, type LucideIcon } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
-import { api, type AlertCondition, type AlertRule, type ApiToken, type ClientKey, type DebugFile, type Member, type ProjectDetail } from '../lib/api';
+import { type ReactNode, useEffect, useState } from 'react';
+import { api, type ApiToken, type ClientKey, type DebugFile, type Member, type ProjectDetail } from '../lib/api';
 import { ago, bytes } from '../lib/format';
 import { useCopy } from '../lib/hooks';
 import { useProject } from '../lib/project';
 import { Link } from '../lib/router';
 import { useMe } from '../lib/session';
 import { toast } from '../components/Toasts';
+import { Alerts } from './AlertsSettings';
 import { Check, Empty, Loading, Tip } from '../components/ui';
 
 const TABS: { key: string; label: string; icon: LucideIcon }[] = [
@@ -172,164 +173,6 @@ function RateLimit({ k, onSave }: { k: ClientKey; onSave: (body: unknown) => Pro
       <button className="btn sm">Save</button>
       <span className="faint small">The SDK gets a 429 with Retry-After and backs off, like Sentry.</span>
     </form>
-  );
-}
-
-// ---- Alerts --------------------------------------------------------------------------------------
-
-function describe(c: AlertCondition): string {
-  switch (c.type) {
-    case 'new_issue':
-      return 'New issue';
-    case 'regression':
-      return 'Regression';
-    case 'fatal':
-      return 'Crash';
-    case 'frequency':
-      return `${c.count}+ events in ${c.window_minutes} min`;
-    case 'crash_free_drop':
-      return `Crash-free below ${c.threshold}%`;
-    default:
-      return c.type;
-  }
-}
-
-function Alerts() {
-  const { api: p } = useProject();
-  const run = useRun();
-  const key = ['alert-rules', p];
-  const q = useQuery({ queryKey: key, queryFn: () => api.get<AlertRule[]>(`${p}/alert-rules/`) });
-  const [form, setForm] = useState({ name: 'Crashes and regressions', webhook: '', newIssue: true, regression: true, fatal: true, freq: false, freqCount: 100, freqWindow: 60, health: false, threshold: 99.5, envs: '' });
-  const [open, setOpen] = useState(false);
-  const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
-
-  function body() {
-    const conditions: AlertCondition[] = [];
-    if (form.newIssue) conditions.push({ type: 'new_issue' });
-    if (form.regression) conditions.push({ type: 'regression' });
-    if (form.fatal) conditions.push({ type: 'fatal' });
-    if (form.freq) conditions.push({ type: 'frequency', count: Number(form.freqCount), window_minutes: Number(form.freqWindow) });
-    if (form.health) conditions.push({ type: 'crash_free_drop', threshold: Number(form.threshold), window_minutes: 60, min_sessions: 20 });
-    const envs = form.envs.split(',').map((s) => s.trim()).filter(Boolean);
-    return { name: form.name, conditions, filters: envs.length ? { environment: envs } : {}, actions: [{ type: 'discord', webhook_url: form.webhook }], frequency_minutes: 30 };
-  }
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (await run(() => api.post(`${p}/alert-rules/`, body()), 'Rule created', key)) setOpen(false);
-  }
-
-  return (
-    <>
-      <Intro title="Alerts">Rules post to a Discord channel through its webhook. A rule fires at most once every 30 minutes per issue.</Intro>
-      {q.isLoading && <Loading />}
-      {q.data && q.data.length === 0 && !open && (
-        <div className="card">
-          <Empty title="No alert rules" icon={<Bell size={18} />} action={<button className="btn primary" onClick={() => setOpen(true)}><Plus size={14} /> New rule</button>}>
-            Get a Discord message when the game crashes, a new error shows up, or a fixed one comes back.
-          </Empty>
-        </div>
-      )}
-      {q.data && q.data.length > 0 && (
-        <div className="card set-list">
-          {q.data.map((r) => (
-            <div key={r.id} className="set-item">
-              <span className="set-item-ic">
-                <Bell size={15} />
-              </span>
-              <div className="set-item-t">
-                <strong>{r.name}</strong>
-                <div className="chips">
-                  {r.conditions.map((c, i) => (
-                    <span key={i} className="badge outline">
-                      {describe(c)}
-                    </span>
-                  ))}
-                </div>
-                <div className="faint small">
-                  {r.filters?.environment?.length ? `Only ${r.filters.environment.join(', ')}` : 'All environments'} · last fired {r.lastFired ? ago(r.lastFired) : 'never'}
-                </div>
-              </div>
-              <Tip label="Post a test message to the webhook">
-                <button className="btn sm" onClick={() => void run(() => api.post(`${p}/alert-rules/${r.id}/test/`), 'Test message sent', key)}>
-                  <Send size={13} /> Test
-                </button>
-              </Tip>
-              <Tip label="Delete rule">
-                <button className="btn sm icon danger" aria-label="Delete rule" onClick={() => window.confirm(`Delete “${r.name}”?`) && void run(() => api.del(`${p}/alert-rules/${r.id}/`), 'Rule deleted', key)}>
-                  <Trash2 size={14} />
-                </button>
-              </Tip>
-            </div>
-          ))}
-        </div>
-      )}
-      {q.data && q.data.length > 0 && !open && (
-        <div>
-          <button className="btn" onClick={() => setOpen(true)}>
-            <Plus size={14} /> New rule
-          </button>
-        </div>
-      )}
-      <AnimatePresence>
-        {open && (
-          <motion.form
-            className="card set-card"
-            onSubmit={submit}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 4, transition: { duration: 0.12 } }}
-          >
-            <div className="set-card-h">
-              <strong>New rule</strong>
-            </div>
-            <label className="field">
-              <span className="field-l">Name</span>
-              <input className="input" value={form.name} onChange={(e) => set({ name: e.target.value })} required />
-            </label>
-            <label className="field">
-              <span className="field-l">Discord webhook URL</span>
-              <input className="input mono" value={form.webhook} onChange={(e) => set({ webhook: e.target.value })} placeholder="https://discord.com/api/webhooks/…" required />
-              <span className="field-hint">Channel settings → Integrations → Webhooks → Copy webhook URL.</span>
-            </label>
-            <div className="field">
-              <span className="field-l">Fire when</span>
-              <div className="conds">
-                <Cond checked={form.fatal} onChange={(v) => set({ fatal: v })}>The game crashes</Cond>
-                <Cond checked={form.newIssue} onChange={(v) => set({ newIssue: v })}>A new issue appears</Cond>
-                <Cond checked={form.regression} onChange={(v) => set({ regression: v })}>A resolved issue comes back</Cond>
-                <Cond checked={form.freq} onChange={(v) => set({ freq: v })}>
-                  More than <input className="input num-in" type="number" value={form.freqCount} onChange={(e) => set({ freqCount: Number(e.target.value) })} /> events in{' '}
-                  <input className="input num-in" type="number" value={form.freqWindow} onChange={(e) => set({ freqWindow: Number(e.target.value) })} /> minutes
-                </Cond>
-                <Cond checked={form.health} onChange={(v) => set({ health: v })}>
-                  Crash-free sessions drop below <input className="input num-in" type="number" step="0.1" value={form.threshold} onChange={(e) => set({ threshold: Number(e.target.value) })} /> %
-                </Cond>
-              </div>
-            </div>
-            <label className="field">
-              <span className="field-l">Only these environments</span>
-              <input className="input" value={form.envs} onChange={(e) => set({ envs: e.target.value })} placeholder="demo, production" />
-              <span className="field-hint">Comma separated; empty means all.</span>
-            </label>
-            <div className="set-actions">
-              <button className="btn primary">Create rule</button>
-              <button type="button" className="btn ghost" onClick={() => setOpen(false)}>
-                Cancel
-              </button>
-            </div>
-          </motion.form>
-        )}
-      </AnimatePresence>
-    </>
-  );
-}
-
-function Cond({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
-  return (
-    <div className={`cond ${checked ? 'on' : ''}`} onClick={(e) => (e.target as HTMLElement).tagName !== 'INPUT' && onChange(!checked)}>
-      <Check checked={checked} onChange={onChange} />
-      <span>{children}</span>
-    </div>
   );
 }
 

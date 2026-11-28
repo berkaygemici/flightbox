@@ -2334,3 +2334,133 @@ a.erow:hover {
     left: 50%;
   }
 }
+
+/* ---- Alert rules ------------------------------------------------------------------------------ */
+
+.ch-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.rule {
+  border-bottom: 1px solid var(--line);
+}
+.rule:last-child {
+  border-bottom: 0;
+}
+.rule .set-item {
+  border-bottom: 0;
+  padding-bottom: 6px;
+}
+.rule.off .set-item-t {
+  opacity: 0.55;
+}
+.rule .switch {
+  margin: 0 2px;
+}
+.rule-log-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 10px 60px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.rule-log-btn:hover {
+  color: var(--ink);
+}
+.deliv {
+  margin: 0 16px 14px 60px;
+  border-radius: 9px;
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.deliv-empty {
+  margin: 0 16px 14px 60px;
+}
+.deliv-row {
+  display: grid;
+  grid-template-columns: 8px 130px 150px minmax(0, 1fr) auto 70px;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--line);
+}
+.deliv-row:last-child {
+  border-bottom: 0;
+}
+.deliv-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.deliv-dot.ok {
+  background: var(--good);
+}
+.deliv-dot.bad {
+  background: var(--crash);
+}
+.deliv-ch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 500;
+}
+.deliv-target {
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deliv-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+.deliv-err {
+  grid-column: 2 / -1;
+  font-size: 11.5px;
+  color: var(--crash-ink);
+  word-break: break-word;
+}
+.dests {
+  display: grid;
+  gap: 10px;
+}
+.dest {
+  display: grid;
+  gap: 12px;
+  padding: 14px 14px 12px;
+  border-radius: 11px;
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.dest-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+}
+.dest-h strong {
+  font-weight: 600;
+}
+.dest-h .btn {
+  margin-left: auto;
+}
+.dest .input {
+  background: var(--sheet);
+}
+.dest-add {
+  justify-self: start;
+}
+.hdr-row {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr auto;
+  gap: 8px;
+}

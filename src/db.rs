@@ -354,6 +354,23 @@ INSERT INTO alert_fires_v2 (rule_id, issue_id, reason, fired_at, delivered) SELE
 DROP TABLE alert_fires;
 ALTER TABLE alert_fires_v2 RENAME TO alert_fires;
 "#,
+    // v3: every attempt to deliver an alert, so a broken webhook shows up in the UI.
+    r#"
+CREATE TABLE alert_deliveries (
+    id INTEGER PRIMARY KEY,
+    rule_id INTEGER NOT NULL REFERENCES alert_rules(id) ON DELETE CASCADE,
+    channel TEXT NOT NULL,
+    target TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status INTEGER,
+    error TEXT,
+    attempts INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    test INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX alert_deliveries_by_rule ON alert_deliveries (rule_id, id);
+"#,
 ];
 
 #[derive(Clone)]

@@ -35,7 +35,9 @@ container: the engine Sentry itself uses, so a crash shows the same stack it wou
   [ophio](https://github.com/getsentry/ophio). Issue states: resolved, resolved in a release or
   the next release, ignored until a time / count / user count / escalation, regressions, merges.
 - **Release health** – sessions, crash-free sessions and users per release and environment.
-- **Alerts** – new issue, regression, crash, frequency, crash-free drop; delivered to Discord.
+- **Alerts** – new issue, regression, crash, frequency, crash-free drop; delivered to Discord,
+  Slack, Microsoft Teams, Google Chat, Mattermost, Telegram, or your own server as a signed
+  webhook in Sentry's format, with a delivery log and test sends ([docs/alerts.md](docs/alerts.md)).
 - **Privacy** – IPs, user names in paths (frames, modules, `Player.log`), machine names, sensitive
   keys and card numbers are scrubbed before storage; minidumps expire earlier than events.
 - **API** – Sentry-shaped JSON under `/api/0/` for everything above (issues search, events,
@@ -110,4 +112,4 @@ verbatim under the FSL (see its header).
 ## Out of scope
 
 Performance tracing, profiling, session replay, cron and uptime monitors, multi-tenant hosting,
-integrations other than Discord and git.
+issue tracker integrations (Jira, GitHub Issues).

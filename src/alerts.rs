@@ -1,4 +1,4 @@
-//! Alert rules and Discord delivery.
+//! Alert rules: when they fire, and the delivery log. Channel formats live in [`crate::notify`].
 //!
 //! A rule has conditions (any of them fires it), filters (all must match) and actions:
 //!
@@ -13,7 +13,8 @@
 //!     {"type": "crash_free_drop", "threshold": 99.5, "window_minutes": 60, "min_sessions": 50}
 //!   ],
 //!   "filters": {"environment": ["demo", "production"], "level": ["error", "fatal"]},
-//!   "actions": [{"type": "discord", "webhook_url": "https://discord.com/api/webhooks/..."}],
+//!   "actions": [{"type": "discord", "webhook_url": "https://discord.com/api/webhooks/..."},
+//!               {"type": "webhook", "url": "https://example.com/hook", "secret": "..."}],
 //!   "frequency_minutes": 30
 //! }
 //! ```
@@ -58,17 +59,7 @@ pub fn validate(body: &Value) -> Result<Value, String> {
         }
     }
     let actions = body.get("actions").and_then(Value::as_array).filter(|a| !a.is_empty()).ok_or("at least one action is required")?;
-    for a in actions {
-        match a.get("type").and_then(Value::as_str) {
-            Some("discord") => {
-                let url = a.get("webhook_url").and_then(Value::as_str).ok_or("discord needs webhook_url")?;
-                if !(url.starts_with("https://") || url.starts_with("http://")) {
-                    return Err("webhook_url must be http(s)".into());
-                }
-            }
-            _ => return Err(format!("unknown action {a}")),
-        }
-    }
+    let actions = actions.iter().map(crate::notify::validate_action).collect::<Result<Vec<_>, _>>()?;
     let filters = body.get("filters").cloned().unwrap_or(json!({}));
     if !filters.is_object() {
         return Err("filters must be an object".into());
@@ -106,11 +97,16 @@ fn filter_matches(filters: &Value, key: &str, value: Option<&str>) -> bool {
     }
 }
 
+pub const COLOR_NEW: u32 = 0xE5_8A_00;
+pub const COLOR_REGRESSION: u32 = 0xD9_3F_0B;
+pub const COLOR_CRASH: u32 = 0xC0_0F_0F;
+pub const COLOR_FREQUENCY: u32 = 0x7A_3F_D9;
+
 /// One alert to send.
 #[derive(Debug, Clone)]
 pub struct Alert {
     pub rule_id: i64,
-    /// The throttle key the fire was recorded under.
+    /// The throttle keys the fire was recorded under (one per condition, joined by U+001F).
     pub key: String,
     pub rule_name: String,
     pub reason: String,
@@ -121,6 +117,8 @@ pub struct Alert {
     pub url: Option<String>,
     pub color: u32,
     pub actions: Vec<Value>,
+    /// Structured data for the generic webhook (`data` of its body).
+    pub data: Value,
 }
 
 /// Throttle: was this rule fired for this key (issue id, or 0 for release-level) recently?
@@ -165,12 +163,16 @@ pub fn evaluate(c: &Connection, app_url: Option<&str>, project: &ProjectRow, rep
             if !filter_matches(&rule.filters, "environment", env.as_deref()) || !filter_matches(&rule.filters, "level", Some(&o.level)) {
                 continue;
             }
+            // A rule acts once per event, however many of its conditions match, as Sentry's
+            // rule processor runs a rule's actions once (src/sentry/rules/processing/processor.py,
+            // `activate_downstream_actions`). Each condition is still throttled on its own.
+            let mut fired: Vec<(&str, String, u32)> = Vec::new();
             for cond in &rule.conditions {
                 let ty = cond.get("type").and_then(Value::as_str).unwrap_or("");
                 let (fires, reason, color) = match ty {
-                    "new_issue" => (o.is_new_issue, "New issue".to_string(), 0xE5_8A_00),
-                    "regression" => (o.is_regression || o.unignored, if o.unignored { "Escalating".to_string() } else { "Regression".to_string() }, 0xD9_3F_0B),
-                    "fatal" => (ev.is_crash || o.level == "fatal", "Crash".to_string(), 0xC0_0F_0F),
+                    "new_issue" => (o.is_new_issue, "New issue".to_string(), COLOR_NEW),
+                    "regression" => (o.is_regression || o.unignored, if o.unignored { "Escalating".to_string() } else { "Regression".to_string() }, COLOR_REGRESSION),
+                    "fatal" => (ev.is_crash || o.level == "fatal", "Crash".to_string(), COLOR_CRASH),
                     "frequency" => {
                         let n = cond.get("count").and_then(Value::as_i64).unwrap_or(i64::MAX);
                         let w = cond.get("window_minutes").and_then(Value::as_i64).unwrap_or(60);
@@ -180,39 +182,70 @@ pub fn evaluate(c: &Connection, app_url: Option<&str>, project: &ProjectRow, rep
                             params![o.issue_id, since_hour],
                             |r| r.get(0),
                         )?;
-                        (seen >= n, format!("{seen} events in {w} min"), 0x7A_3F_D9)
+                        (seen >= n, format!("{seen} events in {w} min"), COLOR_FREQUENCY)
                     }
                     _ => (false, String::new(), 0),
                 };
-                if !fires {
-                    continue;
+                if fires && claim(c, rule, o.issue_id, ty)? {
+                    fired.push((ty, reason, color));
                 }
-                let key = if ty == "frequency" { "frequency" } else { ty };
-                if !claim(c, rule, o.issue_id, key)? {
-                    continue;
-                }
-                let mut fields = vec![("Count".to_string(), count.to_string()), ("Users".to_string(), users.to_string())];
-                if let Some(e) = &env {
-                    fields.push(("Environment".into(), e.clone()));
-                }
-                if let Some(r) = &release {
-                    fields.push(("Release".into(), r.clone()));
-                }
-                let culprit: Option<String> = c.query_row("SELECT culprit FROM issues WHERE id = ?", [o.issue_id], |r| r.get(0))?;
-                alerts.push(Alert {
-                    rule_id: rule.id,
-                    key: key.to_string(),
-                    rule_name: rule.name.clone(),
-                    reason,
-                    issue_id: o.issue_id,
-                    title: format!("{}: {}", crate::api::search::short_id(&project.slug, short), ev.title),
-                    description: culprit.unwrap_or_default(),
-                    fields,
-                    url: app_url.map(|u| format!("{u}/organizations/{}/issues/{}/", project.org_slug, o.issue_id)),
-                    color,
-                    actions: rule.actions.clone(),
-                });
             }
+            if fired.is_empty() {
+                continue;
+            }
+            // The most urgent condition leads (crash, then regression, new issue, frequency).
+            let rank = |ty: &str| ["fatal", "regression", "new_issue", "frequency"].iter().position(|t| *t == ty).unwrap_or(9);
+            fired.sort_by_key(|(ty, _, _)| rank(ty));
+            let reason = fired.iter().map(|(_, r, _)| r.as_str()).collect::<Vec<_>>().join(" · ");
+            let color = fired[0].2;
+            let conditions: Vec<&str> = fired.iter().map(|(t, _, _)| *t).collect();
+            let mut fields = vec![("Count".to_string(), count.to_string()), ("Users".to_string(), users.to_string())];
+            if let Some(e) = &env {
+                fields.push(("Environment".into(), e.clone()));
+            }
+            if let Some(r) = &release {
+                fields.push(("Release".into(), r.clone()));
+            }
+            let culprit: Option<String> = c.query_row("SELECT culprit FROM issues WHERE id = ?", [o.issue_id], |r| r.get(0))?;
+            let short_id = crate::api::search::short_id(&project.slug, short);
+            let web = app_url.map(|u| format!("{u}/{}/{}/issues/{}", project.org_slug, project.slug, o.issue_id));
+            let data = json!({
+                "event": {
+                    "event_id": ev.event_id,
+                    "title": ev.title,
+                    "culprit": culprit,
+                    "level": o.level,
+                    "environment": env,
+                    "release": release,
+                    "issue_id": o.issue_id.to_string(),
+                    "short_id": short_id,
+                    "is_crash": ev.is_crash,
+                    "count": count,
+                    "user_count": users,
+                    "project": project.slug,
+                    "organization": project.org_slug,
+                    "web_url": web.as_ref().map(|w| format!("{w}?event={}", ev.event_id)),
+                    "issue_url": web,
+                    "url": app_url.map(|u| format!("{u}/api/0/projects/{}/{}/events/{}/", project.org_slug, project.slug, ev.event_id)),
+                },
+                "triggered_rule": rule.name,
+                "reason": reason,
+                "conditions": conditions,
+            });
+            alerts.push(Alert {
+                rule_id: rule.id,
+                key: conditions.join("\u{1f}"),
+                rule_name: rule.name.clone(),
+                reason,
+                issue_id: o.issue_id,
+                title: format!("{short_id}: {}", ev.title),
+                description: culprit.unwrap_or_default(),
+                fields,
+                url: web,
+                color,
+                data,
+                actions: rule.actions.clone(),
+            });
         }
     }
     // Crash-free drop: checked when sessions arrive.
@@ -254,9 +287,28 @@ pub fn evaluate(c: &Connection, app_url: Option<&str>, project: &ProjectRow, rep
                             ("Release".into(), release.clone()),
                             ("Environment".into(), env.clone()),
                         ],
-                        url: None,
-                        color: 0xC0_0F_0F,
+                        url: app_url.map(|u| format!("{u}/{}/{}/releases/{}", project.org_slug, project.slug, encode_path(release))),
+                        color: COLOR_CRASH,
                         actions: rule.actions.clone(),
+                        data: json!({
+                            "metric_alert": {
+                                "alert_rule": {"id": rule.id.to_string(), "name": rule.name},
+                                "metric": "crash_free_sessions",
+                                "threshold": threshold,
+                                "value": rate,
+                                "window_minutes": window,
+                                "sessions": h.sessions,
+                                "crashed": h.crashed,
+                                "crash_free_users": h.crash_free_users,
+                                "release": release,
+                                "environment": env,
+                                "project": project.slug,
+                                "organization": project.org_slug,
+                            },
+                            "description_title": format!("{release}: {rate:.2}% crash-free sessions ({env})"),
+                            "description_text": format!("{} of {} sessions crashed in the last {window} min (threshold {threshold}%).", h.crashed, h.sessions),
+                            "web_url": app_url.map(|u| format!("{u}/{}/{}/releases/{}", project.org_slug, project.slug, encode_path(release))),
+                        }),
                     });
                 }
             }
@@ -265,45 +317,44 @@ pub fn evaluate(c: &Connection, app_url: Option<&str>, project: &ProjectRow, rep
     Ok(alerts)
 }
 
-/// Discord webhook payload (<https://discord.com/developers/docs/resources/webhook#execute-webhook>).
-pub fn discord_payload(a: &Alert) -> Value {
-    let truncate = |s: &str, n: usize| s.chars().take(n).collect::<String>();
-    json!({
-        "username": "flightbox",
-        "allowed_mentions": {"parse": []},
-        "embeds": [{
-            "title": truncate(&a.title, 256),
-            "url": a.url,
-            "description": truncate(&format!("**{}** · {}\n{}", a.reason, a.rule_name, a.description), 4000),
-            "color": a.color,
-            "fields": a.fields.iter().map(|(k, v)| json!({"name": truncate(k, 256), "value": truncate(v, 1024), "inline": true})).collect::<Vec<_>>(),
-            "timestamp": crate::process::normalize::iso_ms(now_ms()),
-        }]
-    })
+/// Percent-encodes a path segment (release names carry `@`, `+` and spaces).
+fn encode_path(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
 }
 
-pub async fn deliver(client: &reqwest::Client, a: &Alert) -> anyhow::Result<()> {
+/// Sends an alert to each of its actions and records every delivery. Returns how many succeeded.
+pub async fn deliver(app: &App, a: &Alert, test: bool) -> anyhow::Result<Vec<(Value, crate::notify::Delivery)>> {
+    let mut out = Vec::new();
     for action in &a.actions {
-        if action.get("type").and_then(Value::as_str) != Some("discord") {
-            continue;
+        let channel = action.get("type").and_then(Value::as_str).unwrap_or("?").to_string();
+        let d = match crate::notify::build(action, a) {
+            Ok(req) => crate::notify::send(&app.processor.http, &req).await,
+            Err(e) => crate::notify::Delivery { status: None, error: Some(e), attempts: 0, duration_ms: 0 },
+        };
+        match &d.error {
+            None => tracing::info!(rule = a.rule_id, channel, "alert delivered: {}", a.title),
+            Some(e) => tracing::warn!(rule = a.rule_id, channel, "alert delivery failed: {e}"),
         }
-        let Some(url) = action.get("webhook_url").and_then(Value::as_str) else { continue };
-        let payload = discord_payload(a);
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let resp = client.post(url).json(&payload).timeout(std::time::Duration::from_secs(10)).send().await?;
-            if resp.status().as_u16() == 429 && attempt < 3 {
-                // Discord says how long to wait.
-                let wait = resp.json::<Value>().await.ok().and_then(|v| v.get("retry_after").and_then(Value::as_f64)).unwrap_or(1.0);
-                tokio::time::sleep(std::time::Duration::from_secs_f64(wait.min(10.0))).await;
-                continue;
-            }
-            resp.error_for_status()?;
-            break;
-        }
+        let (rid, target, title, d2) = (a.rule_id, crate::notify::target(action), a.title.clone(), d.clone());
+        app.db
+            .call(move |c| {
+                c.execute(
+                    "INSERT INTO alert_deliveries (rule_id, channel, target, title, status, error, attempts, duration_ms, test, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![rid, channel, target, title, d2.status, d2.error, d2.attempts, d2.duration_ms, test as i64, now_s()],
+                )?;
+                // Keep the last 50 per rule.
+                c.execute(
+                    "DELETE FROM alert_deliveries WHERE rule_id = ?1 AND id NOT IN (SELECT id FROM alert_deliveries WHERE rule_id = ?1 ORDER BY id DESC LIMIT 50)",
+                    [rid],
+                )?;
+                Ok(())
+            })
+            .await?;
+        out.push((action.clone(), d));
     }
-    Ok(())
+    Ok(out)
 }
 
 pub async fn on_report(app: &App, project: &ProjectRow, report: &Report) -> anyhow::Result<()> {
@@ -315,21 +366,21 @@ pub async fn on_report(app: &App, project: &ProjectRow, report: &Report) -> anyh
     let url = app.config.public_url.clone();
     let alerts = app.db.call(move |c| Ok(evaluate(c, url.as_deref(), &p, &r)?)).await?;
     for a in alerts {
-        match deliver(&app.processor.http, &a).await {
-            Ok(()) => {
-                tracing::info!(rule = a.rule_id, issue = a.issue_id, "alert sent: {} ({})", a.title, a.reason);
-                let (rid, iid, key) = (a.rule_id, a.issue_id, a.key.clone());
-                app.db
-                    .call(move |c| {
-                        Ok(c.execute(
+        let results = deliver(app, &a, false).await?;
+        if results.iter().any(|(_, d)| d.ok()) {
+            let (rid, iid, keys) = (a.rule_id, a.issue_id, a.key.clone());
+            app.db
+                .call(move |c| {
+                    for key in keys.split('\u{1f}') {
+                        c.execute(
                             "UPDATE alert_fires SET delivered = 1 WHERE rule_id = ?1 AND issue_id = ?2 AND reason = ?3
                              AND fired_at = (SELECT MAX(fired_at) FROM alert_fires WHERE rule_id = ?1 AND issue_id = ?2 AND reason = ?3)",
                             params![rid, iid, key],
-                        )?)
-                    })
-                    .await?;
-            }
-            Err(e) => tracing::warn!(rule = a.rule_id, "alert delivery failed: {e:#}"),
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await?;
         }
     }
     Ok(())
@@ -351,10 +402,15 @@ mod tests {
     #[test]
     fn payload_shape() {
         let a = Alert { rule_id: 1, key: "k".into(), rule_name: "r".into(), reason: "Crash".into(), issue_id: 2, title: "T".into(), description: "d".into(),
-                        fields: vec![("Users".into(), "3".into())], url: None, color: 1, actions: vec![] };
-        let p = discord_payload(&a);
+                        fields: vec![("Users".into(), "3".into())], url: None, color: 1, actions: vec![], data: json!({}) };
+        let p = crate::notify::discord(&a);
         assert_eq!(p["embeds"][0]["fields"][0]["value"], "3");
         assert_eq!(p["allowed_mentions"]["parse"], json!([]));
+    }
+
+    #[test]
+    fn release_paths_are_encoded() {
+        assert_eq!(encode_path("My Game@1.2.3+build.7"), "My%20Game%401.2.3%2Bbuild.7");
     }
 
     #[test]
