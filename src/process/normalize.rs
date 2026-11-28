@@ -340,7 +340,8 @@ pub fn is_crash(event: &Value) -> bool {
     exception_values(event).iter().any(|e| {
         let mech = e.pointer("/mechanism/type").and_then(Value::as_str).unwrap_or("");
         let handled = e.pointer("/mechanism/handled").and_then(Value::as_bool);
-        matches!(mech, "minidump" | "signalhandler" | "UnhandledExceptionFilter" | "mach" | "AppHang")
+        // An app hang (`AppHang`, handled) is an error, not a crash: the process lived on.
+        matches!(mech, "minidump" | "signalhandler" | "UnhandledExceptionFilter" | "mach")
             || (handled == Some(false) && e.pointer("/mechanism/meta/signal").is_some())
     })
 }
@@ -465,6 +466,17 @@ mod tests {
             "stacktrace": {"frames": [{"function": "PlayerLoop", "filename": "PlayerLoop.cpp"}]}}]}});
         let s = summarize(&ev);
         assert_eq!(s.culprit.as_deref(), Some("PlayerLoop (PlayerLoop.cpp)"));
+    }
+
+    #[test]
+    fn crashes_and_hangs() {
+        let hang = json!({"level": "error", "exception": {"values": [{"type": "AppHang", "mechanism": {"type": "AppHang", "handled": true, "synthetic": true}}]}});
+        assert!(!is_crash(&hang));
+        let dump = json!({"level": "error", "exception": {"values": [{"mechanism": {"type": "minidump", "handled": false}}]}});
+        assert!(is_crash(&dump));
+        assert!(is_crash(&json!({"level": "fatal"})));
+        let unity = json!({"exception": {"values": [{"mechanism": {"type": "Unity.LogException", "handled": false}}]}});
+        assert!(!is_crash(&unity), "an unhandled C# exception does not end a Unity game");
     }
 
     #[test]

@@ -13,7 +13,21 @@ use serde_json::Value;
 
 async fn fake_symbolicator() -> String {
     let resp: Value = serde_json::from_slice(&std::fs::read(format!("{FIXTURES}/symbolicator-minidump-windows.json")).unwrap()).unwrap();
-    let app = axum::Router::new().route("/minidump", axum::routing::post(move || async move { Json(resp) }));
+    let sym: Value = serde_json::from_slice(&std::fs::read(format!("{FIXTURES}/symbolicator-symbolicate-apphang.json")).unwrap()).unwrap();
+    let app = axum::Router::new()
+        .route("/minidump", axum::routing::post(move || async move { Json(resp) }))
+        // The app hang's own stack: what Symbolicator answered for that event's request.
+        .route(
+            "/symbolicate",
+            axum::routing::post(move |Json(req): Json<Value>| {
+                let sym = sym.clone();
+                async move {
+                    assert_eq!(req["options"]["frame_order"], "callee_first");
+                    assert_eq!(req["stacktraces"].as_array().unwrap().len(), 1);
+                    Json(sym)
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -133,4 +147,35 @@ async fn real_crashpad_upload() {
     assert_eq!(ev["exception"]["values"][0]["mechanism"]["type"], "minidump");
     let size = t.query_i64("SELECT size FROM attachments WHERE attachment_type = 'event.minidump'");
     assert!(size > 60_000_000, "the whole minidump arrived ({size} bytes)");
+}
+
+/// sentry-native's app hang report (Windows player, main thread stuck in `Thread.Sleep`): its
+/// own stack walk goes to Symbolicator's `/symbolicate`. A hang is an error, not a crash.
+#[tokio::test(flavor = "multi_thread")]
+async fn native_app_hang_is_symbolicated_and_not_a_crash() {
+    let url = fake_symbolicator().await;
+    let t = TestApp::with_config(|c| {
+        c.symbolicator = Some(flightbox::process::native::SymbolicatorConfig {
+            url,
+            store_path: "/difs".into(),
+            public_sources: true,
+            timeout: std::time::Duration::from_secs(10),
+        })
+    });
+    let (s, _) = t.send_envelope(std::fs::read(format!("{FIXTURES}/crashlab-win/apphang.envelope")).unwrap()).await;
+    assert_eq!(s, StatusCode::OK);
+    t.drain().await;
+    let row = t.query_str("SELECT title || ' | ' || level || ' | ' || is_crash FROM issues");
+    assert_eq!(row, "AppHang: App hung for at least 5174 ms. | error | 0");
+    let id = t.query_str("SELECT event_id FROM events");
+    let ev = t.event_json(&id);
+    let names: Vec<String> = ev["exception"]["values"][0]["stacktrace"]["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .filter_map(|f| f["function"].as_str().map(|s| s.split('(').next().unwrap().to_string()))
+        .collect();
+    assert_eq!(&names[..4], &["mono_os_cond_timedwait", "mono_coop_cond_timedwait", "sleep_interruptable", "mono_thread_info_sleep"]);
+    assert!(names.iter().any(|n| n == "ves_icall_System_Threading_Thread_Sleep_internal"));
 }
