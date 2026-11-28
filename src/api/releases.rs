@@ -262,7 +262,7 @@ struct ListQuery {
 pub fn period_ms(p: Option<&str>, default_ms: i64) -> i64 {
     let Some(p) = p else { return default_ms };
     let (n, unit) = p.split_at(p.len().saturating_sub(1));
-    let n: i64 = n.parse().unwrap_or(0);
+    let Ok(n) = n.parse::<i64>() else { return default_ms };
     match unit {
         "m" => n * 60_000,
         "h" => n * 3_600_000,
