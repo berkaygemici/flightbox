@@ -169,11 +169,11 @@ async fn dispatch(app: &AppState, auth: &HeaderValue, header_version: Option<&st
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             let ctx = Ctx { app, auth };
             // Tool failures are results with isError, so the model can read and correct them.
-            let (text, is_error) = match call_tool(&ctx, name, &args).await {
-                Ok(t) => (t, false),
-                Err(e) => (e, true),
+            let (content, is_error) = match call_tool(&ctx, name, &args).await {
+                Ok(c) => (c, false),
+                Err(e) => (vec![json!({"type": "text", "text": e})], true),
             };
-            let mut r = json!({"content": [{"type": "text", "text": text}], "isError": is_error});
+            let mut r = json!({"content": content, "isError": is_error});
             if modern {
                 r["resultType"] = json!("complete");
             }
@@ -256,6 +256,53 @@ fn tools() -> Vec<Value> {
             }}, "annotations": read,
         }),
         json!({
+            "name": "get_issue_tag_values", "title": "Tag distribution of an issue",
+            "description": "Every value of one tag on an issue's events with counts and shares, e.g. which releases, OS versions, GPUs, scenes or environments it happens on. get_issue lists the tag keys.",
+            "inputSchema": {"type": "object", "properties": {"issue": issue, "tag": {"type": "string", "description": "Tag key, e.g. release, os, gpu.name, environment."}, "project": project}, "required": ["issue", "tag"]},
+            "annotations": read,
+        }),
+        json!({
+            "name": "get_issue_chart", "title": "Issue over time",
+            "description": "Events of an issue per hour (last 24 hours) or per day (last 14 days), to see whether it is new, steady, spiking or fading.",
+            "inputSchema": {"type": "object", "properties": {"issue": issue, "period": {"type": "string", "enum": ["24h", "14d"]}, "project": project}, "required": ["issue"]},
+            "annotations": read,
+        }),
+        json!({
+            "name": "get_issue_activity", "title": "Issue history",
+            "description": "What happened to an issue: first seen, resolved, regressed, ignored, merged, assigned, and the team's comments, oldest first.",
+            "inputSchema": {"type": "object", "properties": {"issue": issue, "project": project}, "required": ["issue"]},
+            "annotations": read,
+        }),
+        json!({
+            "name": "find_related_issues", "title": "Related issues",
+            "description": "Other issues of the project that are probably the same problem: the same culprit (function and file) or the same exception type.",
+            "inputSchema": {"type": "object", "properties": {"issue": issue, "project": project}, "required": ["issue"]},
+            "annotations": read,
+        }),
+        json!({
+            "name": "get_event_attachment", "title": "Event attachments",
+            "description": "Lists an event's attachments (Player.log, screenshots, minidumps). With attachment, returns a text file's content (logs: the last lines) or an image; minidumps are only described.",
+            "inputSchema": {"type": "object", "properties": {
+                "issue": issue, "project": project,
+                "event": {"type": "string", "description": "latest (default), oldest, or an event id."},
+                "attachment": {"type": "string", "description": "Attachment id from the listing."},
+                "lines": {"type": "integer", "minimum": 10, "maximum": 2000, "description": "For text files: how many last lines to return (default 200)."},
+            }, "required": ["issue"]},
+            "annotations": read,
+        }),
+        json!({
+            "name": "get_usage", "title": "Accepted and dropped events",
+            "description": "How many events the game sent and what happened to them: stored, rate limited by this server, filtered, or discarded by the SDK itself (before_send, sampling, network), by reason.",
+            "inputSchema": {"type": "object", "properties": {"project": project, "period": {"type": "string", "description": "24h, 7d, 14d (default) or 30d."}}},
+            "annotations": read,
+        }),
+        json!({
+            "name": "list_alert_rules", "title": "Alert rules",
+            "description": "The project's alert rules: when they fire, where they send, and their last delivery.",
+            "inputSchema": {"type": "object", "properties": {"project": project}},
+            "annotations": read,
+        }),
+        json!({
             "name": "update_issue", "title": "Resolve, ignore or reopen an issue",
             "description": "Changes an issue's status. resolved_next_release resolves it once a newer release appears; ignored stays ignored until it escalates.",
             "inputSchema": {"type": "object", "properties": {
@@ -294,6 +341,20 @@ impl Ctx<'_> {
         Ok(v)
     }
 
+    /// The raw body and content type of a GET (attachment downloads).
+    async fn get_raw(&self, path: &str) -> Result<(String, Vec<u8>), String> {
+        let req = Request::builder().method(Method::GET).uri(path).header(header::AUTHORIZATION, self.auth.clone()).body(Body::empty()).map_err(|e| e.to_string())?;
+        let resp = crate::server::router(self.app.clone()).oneshot(req).await.unwrap_or_else(|e| match e {});
+        let status = resp.status();
+        let ct = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 << 20).await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            let detail = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["detail"].as_str().map(str::to_string)).unwrap_or_else(|| "request failed".into());
+            return Err(format!("{detail} (HTTP {})", status.as_u16()));
+        }
+        Ok((ct, bytes.to_vec()))
+    }
+
     async fn get(&self, path: &str) -> Result<Value, String> {
         self.api(Method::GET, path, None).await
     }
@@ -330,7 +391,66 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
-async fn call_tool(ctx: &Ctx<'_>, name: &str, args: &Value) -> Result<String, String> {
+/// Runs a tool; most answer with one text block, attachments may add an image.
+async fn call_tool(ctx: &Ctx<'_>, name: &str, args: &Value) -> Result<Vec<Value>, String> {
+    if name == "get_event_attachment" {
+        return attachment_tool(ctx, args).await;
+    }
+    call_text_tool(ctx, name, args).await.map(|t| vec![json!({"type": "text", "text": t})])
+}
+
+/// An issue by short id or number, with its organization.
+async fn resolve_issue(ctx: &Ctx<'_>, args: &Value) -> Result<(String, Value), String> {
+    let (org, _) = ctx.project(arg(args, "project")).await?;
+    let id = arg(args, "issue").ok_or("issue is required")?;
+    let issue = ctx.get(&format!("/api/0/organizations/{org}/issues/{}/", enc(id))).await?;
+    Ok((org, issue))
+}
+
+async fn attachment_tool(ctx: &Ctx<'_>, args: &Value) -> Result<Vec<Value>, String> {
+    let (org, issue) = resolve_issue(ctx, args).await?;
+    let iid = issue["id"].as_str().unwrap_or("");
+    let which = arg(args, "event").unwrap_or("latest");
+    let event = ctx.get(&format!("/api/0/organizations/{org}/issues/{iid}/events/{}/", enc(which))).await?;
+    let eid = event["eventID"].as_str().unwrap_or("");
+    let project = issue["project"]["slug"].as_str().unwrap_or("");
+    let atts = event["attachments"].as_array().cloned().unwrap_or_default();
+    let Some(want) = arg(args, "attachment") else {
+        if atts.is_empty() {
+            return Ok(vec![json!({"type": "text", "text": format!("Event {eid} has no attachments.")})]);
+        }
+        let mut out = format!("Attachments of event {eid}:\n");
+        for a in &atts {
+            out += &format!("- id {}: {} ({}, {} bytes)\n", a["id"].as_str().unwrap_or(""), a["name"].as_str().unwrap_or(""), a["type"].as_str().unwrap_or(""), a["size"]);
+        }
+        out += "Pass attachment=<id> to read one.";
+        return Ok(vec![json!({"type": "text", "text": out})]);
+    };
+    let a = atts.iter().find(|a| a["id"].as_str() == Some(want)).ok_or_else(|| format!("No attachment {want} on event {eid}"))?;
+    let name = a["name"].as_str().unwrap_or("");
+    if a["type"] == "event.minidump" {
+        return Ok(vec![json!({"type": "text", "text": format!("{name} is a minidump ({} bytes): binary, already symbolicated into the event's stack traces (get_event with all_frames). Admins can download it from the web UI.", a["size"])})]);
+    }
+    let (ct, bytes) = ctx.get_raw(&format!("/api/0/projects/{org}/{project}/events/{eid}/attachments/{want}/")).await?;
+    let lower = name.to_ascii_lowercase();
+    let image = ct.starts_with("image/") || [".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| lower.ends_with(e));
+    if image {
+        use base64::Engine;
+        let mime = if ct.starts_with("image/") { ct } else if lower.ends_with(".png") { "image/png".into() } else { "image/jpeg".into() };
+        return Ok(vec![
+            json!({"type": "text", "text": format!("{name} ({} bytes)", bytes.len())}),
+            json!({"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(&bytes), "mimeType": mime}),
+        ]);
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let keep = args.get("lines").and_then(Value::as_u64).unwrap_or(200).clamp(10, 2000) as usize;
+    let start = lines.len().saturating_sub(keep);
+    let head = if start > 0 { format!("{name}: last {} of {} lines\n", lines.len() - start, lines.len()) } else { format!("{name}: {} lines\n", lines.len()) };
+    Ok(vec![json!({"type": "text", "text": format!("{head}```\n{}\n```", lines[start..].join("\n"))})])
+}
+
+async fn call_text_tool(ctx: &Ctx<'_>, name: &str, args: &Value) -> Result<String, String> {
     let project_arg = arg(args, "project");
     match name {
         "list_projects" => {
@@ -430,6 +550,130 @@ async fn call_tool(ctx: &Ctx<'_>, name: &str, args: &Value) -> Result<String, St
                 }
             }
         }
+        "get_issue_tag_values" => {
+            let (org, issue) = resolve_issue(ctx, args).await?;
+            let key = arg(args, "tag").ok_or("tag is required")?;
+            let vals = ctx.get(&format!("/api/0/organizations/{org}/issues/{}/tags/{}/values/", issue["id"].as_str().unwrap_or(""), enc(key))).await?;
+            let list = vals.as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                let keys: Vec<String> = issue["tags"].as_array().cloned().unwrap_or_default().iter().filter_map(|t| t["key"].as_str().map(str::to_string)).collect();
+                return Ok(format!("No values for tag {key}. Tags on this issue: {}", keys.join(", ")));
+            }
+            let total: i64 = list.iter().map(|v| v["count"].as_i64().unwrap_or(0)).sum::<i64>().max(1);
+            let mut out = format!("{} on {} ({total} events):\n", key, issue["shortId"].as_str().unwrap_or(""));
+            for v in list.iter().take(50) {
+                let n = v["count"].as_i64().unwrap_or(0);
+                out += &format!("- {:>5.1}%  {}  ({n} events, last {})\n", n as f64 * 100.0 / total as f64, v["value"].as_str().unwrap_or(""), v["lastSeen"].as_str().unwrap_or("?"));
+            }
+            if list.len() > 50 {
+                out += &format!("… {} more values\n", list.len() - 50);
+            }
+            Ok(out)
+        }
+        "get_issue_chart" => {
+            let (_, issue) = resolve_issue(ctx, args).await?;
+            let period = arg(args, "period").unwrap_or("14d");
+            let key = if period == "24h" { "24h" } else { "30d" };
+            let points = issue["stats"][key].as_array().cloned().unwrap_or_default();
+            let max = points.iter().map(|p| p[1].as_i64().unwrap_or(0)).max().unwrap_or(0).max(1);
+            let bars = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+            let spark: String = points.iter().map(|p| { let v = p[1].as_i64().unwrap_or(0); if v == 0 { ' ' } else { bars[((v * 7) / max) as usize] } }).collect();
+            let total: i64 = points.iter().map(|p| p[1].as_i64().unwrap_or(0)).sum();
+            let mut out = format!("{} events of {}, {} ({total} in total, peak {max} per {}):\n[{spark}]\n", issue["shortId"].as_str().unwrap_or(""), issue["title"].as_str().unwrap_or(""),
+                if key == "24h" { "last 24 hours" } else { "last 14 days" }, if key == "24h" { "hour" } else { "day" });
+            for p in points.iter().filter(|p| p[1].as_i64().unwrap_or(0) > 0) {
+                let t = p[0].as_i64().unwrap_or(0);
+                let when = time::OffsetDateTime::from_unix_timestamp(t).map(|d| if key == "24h" { format!("{:02}:00", d.hour()) } else { format!("{}-{:02}-{:02}", d.year(), d.month() as u8, d.day()) }).unwrap_or_default();
+                out += &format!("- {when}: {}\n", p[1]);
+            }
+            Ok(out)
+        }
+        "get_issue_activity" => {
+            let (_, issue) = resolve_issue(ctx, args).await?;
+            let mut acts = issue["activity"].as_array().cloned().unwrap_or_default();
+            acts.reverse();
+            let mut out = format!("History of {}:\n", issue["shortId"].as_str().unwrap_or(""));
+            for a in &acts {
+                let who = a["user"]["name"].as_str().or(a["user"]["email"].as_str()).map(|u| format!(" by {u}")).unwrap_or_default();
+                let detail = match a["type"].as_str() {
+                    Some("note") => format!(": {}", a["data"]["text"].as_str().unwrap_or("")),
+                    Some("assigned") => format!(" to {}", a["data"]["assigneeName"].as_str().or(a["data"]["assignee"].as_str()).unwrap_or("?")),
+                    _ if a["data"].as_object().is_some_and(|o| !o.is_empty()) => format!(" {}", a["data"]),
+                    _ => String::new(),
+                };
+                out += &format!("- {} {}{who}{detail}\n", a["dateCreated"].as_str().unwrap_or(""), a["type"].as_str().unwrap_or(""));
+            }
+            Ok(out)
+        }
+        "find_related_issues" => {
+            let (org, issue) = resolve_issue(ctx, args).await?;
+            let project = issue["project"]["slug"].as_str().unwrap_or("");
+            let culprit = issue["culprit"].as_str().unwrap_or("");
+            let ty = issue["metadata"]["type"].as_str().unwrap_or("");
+            let all = ctx.get(&format!("/api/0/projects/{org}/{project}/issues/?query=&sort=freq&limit=100&statsPeriod=90d")).await?;
+            let mut same_culprit = Vec::new();
+            let mut same_type = Vec::new();
+            for i in all.as_array().cloned().unwrap_or_default() {
+                if i["id"] == issue["id"] {
+                    continue;
+                }
+                if !culprit.is_empty() && i["culprit"].as_str() == Some(culprit) {
+                    same_culprit.push(i);
+                } else if !ty.is_empty() && i["metadata"]["type"].as_str() == Some(ty) {
+                    same_type.push(i);
+                }
+            }
+            let mut out = format!("Related to {} ({}):\n", issue["shortId"].as_str().unwrap_or(""), issue["title"].as_str().unwrap_or(""));
+            out += &format!("\nSame culprit ({}):\n{}", if culprit.is_empty() { "none" } else { culprit }, issue_lines(&Value::Array(same_culprit)));
+            out += &format!("\nSame exception type ({}):\n{}", if ty.is_empty() { "none" } else { ty }, issue_lines(&Value::Array(same_type)));
+            Ok(out)
+        }
+        "get_usage" => {
+            let (org, p) = ctx.project(project_arg).await?;
+            let period = arg(args, "period").unwrap_or("14d");
+            let rows = ctx.get(&format!("/api/0/projects/{org}/{p}/stats/?statsPeriod={}", enc(period))).await?;
+            let mut by: std::collections::BTreeMap<(String, String), i64> = Default::default();
+            let mut total = 0;
+            for r in rows.as_array().cloned().unwrap_or_default() {
+                let n = r["quantity"].as_i64().unwrap_or(0);
+                total += n;
+                *by.entry((r["outcome"].as_str().unwrap_or("").to_string(), r["reason"].as_str().unwrap_or("").to_string())).or_default() += n;
+            }
+            let mut lines: Vec<_> = by.into_iter().collect();
+            lines.sort_by_key(|(_, n)| -n);
+            let mut out = format!("Events of {org}/{p} in the last {period}: {total} reported\n");
+            for ((outcome, reason), n) in lines {
+                let what = match outcome.as_str() {
+                    "accepted" => "stored",
+                    "rate_limited" => "refused by this server's rate limits",
+                    "filtered" => "dropped by a server filter",
+                    "client_discard" => "discarded by the SDK before sending",
+                    "invalid" => "invalid",
+                    _ => "other",
+                };
+                out += &format!("- {n:>8}  {outcome}{} ({what})\n", if reason.is_empty() { String::new() } else { format!(" / {reason}") });
+            }
+            Ok(out)
+        }
+        "list_alert_rules" => {
+            let (org, p) = ctx.project(project_arg).await?;
+            let rules = ctx.get(&format!("/api/0/projects/{org}/{p}/alert-rules/")).await?;
+            let list = rules.as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                return Ok(format!("{org}/{p} has no alert rules."));
+            }
+            let mut out = format!("Alert rules of {org}/{p}:\n");
+            for r in list {
+                let conds: Vec<String> = r["conditions"].as_array().cloned().unwrap_or_default().iter().map(|c| c["type"].as_str().unwrap_or("").to_string()).collect();
+                let dests: Vec<String> = r["actions"].as_array().cloned().unwrap_or_default().iter().map(|a| a["type"].as_str().unwrap_or("").to_string()).collect();
+                let last = match &r["lastDelivery"] {
+                    Value::Null => "never delivered".to_string(),
+                    d => format!("last delivery {} ({})", if d["ok"] == json!(true) { "ok" } else { "failed" }, d["date"].as_str().unwrap_or("?")),
+                };
+                out += &format!("- {}{}: when {} → {}; {last}\n", r["name"].as_str().unwrap_or(""), if r["enabled"] == json!(false) { " (paused)" } else { "" }, conds.join(", "), dests.join(", "));
+            }
+            Ok(out)
+        }
         "update_issue" => {
             let (org, _) = ctx.project(project_arg).await?;
             let id = arg(args, "issue").ok_or("issue is required")?;
@@ -450,6 +694,13 @@ async fn call_tool(ctx: &Ctx<'_>, name: &str, args: &Value) -> Result<String, St
 }
 
 // ---- Text formatting -----------------------------------------------------------------------------
+
+fn truncate_chars(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    s.chars().take(n).collect::<String>() + "…"
+}
 
 fn pct(v: &Value) -> String {
     v.as_f64().map(|f| format!("{f:.2}%")).unwrap_or_else(|| "-".into())
@@ -659,6 +910,18 @@ fn event_text(e: &Value, all: bool) -> String {
         for c in crumbs.iter().skip(crumbs.len().saturating_sub(15)) {
             let msg = c["message"].as_str().map(str::to_string).unwrap_or_else(|| c["data"].to_string());
             out += &format!("- {} [{}] {}: {}\n", c["timestamp"].as_str().map(str::to_string).unwrap_or_else(|| c["timestamp"].to_string()), c["level"].as_str().unwrap_or("info"), c["category"].as_str().or(c["type"].as_str()).unwrap_or("default"), msg);
+        }
+    }
+    // The game's own diagnostics (`SentrySdk.ConfigureScope(s => s.SetExtra(...))`); JSON strings
+    // are expanded so the model reads fields, not escaped text.
+    if let Some(extra) = e["extra"].as_object().filter(|x| !x.is_empty()) {
+        out += "\n### Additional data\n";
+        for (k, v) in extra.iter().take(30) {
+            let shown = match v.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).filter(|p| p.is_object() || p.is_array()) {
+                Some(parsed) => parsed.to_string(),
+                None => v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()),
+            };
+            out += &format!("- {k}: {}\n", truncate_chars(&shown, 1200));
         }
     }
     if let Some(ctx) = e["contexts"].as_object() {

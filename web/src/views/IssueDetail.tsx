@@ -534,6 +534,8 @@ function EventView({ issue, feedback }: { issue: Issue; feedback: Feedback[] }) 
 
       <Contexts event={event} />
 
+      <ExtraData extra={event.extra} />
+
       {event.tags.length > 0 && (
         <Section title="Tags" right={<span className="faint">click one to filter issues</span>}>
           <div className="tags">
@@ -791,6 +793,79 @@ function Contexts({ event }: { event: Event }) {
   );
 }
 
+// ---- The game's own data (`extra`) -------------------------------------------------------------
+
+/** A value as the SDK sent it; JSON objects in strings (SetExtra with serialized data) are opened. */
+function parseExtra(v: unknown): Record<string, unknown> | unknown[] | null {
+  if (v && typeof v === 'object') return v as Record<string, unknown>;
+  if (typeof v === 'string' && /^[[{]/.test(v.trim())) {
+    try {
+      const p = JSON.parse(v);
+      return p && typeof p === 'object' ? p : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function show(v: unknown): string {
+  if (v === null || v === undefined) return '—';
+  if (typeof v === 'number') return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+
+function ExtraData({ extra }: { extra?: Record<string, unknown> }) {
+  const entries = Object.entries(extra ?? {});
+  if (!entries.length) return null;
+  const structured = entries.map(([k, v]) => ({ k, v, obj: parseExtra(v) }));
+  const plain = structured.filter((x) => !x.obj || Array.isArray(x.obj));
+  const objects = structured.filter((x) => x.obj && !Array.isArray(x.obj));
+  return (
+    <Section title="Additional data" right={<span className="faint">sent by the game</span>}>
+      <div className="ctx">
+        {objects.map(({ k, obj }) => (
+          <div key={k} className="ctx-card card">
+            <div className="ctx-name">
+              <span className="ctx-ic">
+                <Code2 size={14} />
+              </span>
+              {k}
+            </div>
+            <dl>
+              {Object.entries(obj as Record<string, unknown>).slice(0, 20).map(([kk, vv]) => (
+                <div key={kk} className="ctx-row">
+                  <dt>{kk.replace(/_/g, ' ')}</dt>
+                  <dd title={show(vv)}>{show(vv)}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ))}
+        {plain.length > 0 && (
+          <div className="ctx-card card">
+            <div className="ctx-name">
+              <span className="ctx-ic">
+                <Code2 size={14} />
+              </span>
+              Other
+            </div>
+            <dl>
+              {plain.map(({ k, v }) => (
+                <div key={k} className="ctx-row">
+                  <dt>{k}</dt>
+                  <dd title={show(v)}>{show(v)}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
+      </div>
+    </Section>
+  );
+}
+
 // ---- Loaded images (native crashes) ------------------------------------------------------------
 
 interface DebugImage {
@@ -894,7 +969,10 @@ function Aside({ issue }: { issue: Issue }) {
             {issue.activity.slice(0, 10).map((a) => (
               <li key={a.id} className={`act-${a.type}`}>
                 <span className="act-dot" />
-                <span className="act-name">{activityLabel(a.type)}</span>
+                <span className="act-name">
+                  {activityLabel(a.type)}
+                  {a.user && <span className="faint"> · {a.user.name || a.user.email}</span>}
+                </span>
                 <span className="faint act-when">{ago(a.dateCreated)}</span>
               </li>
             ))}

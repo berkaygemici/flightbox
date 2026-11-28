@@ -310,14 +310,24 @@ async fn issue_detail(State(app): State<AppState>, caller: Caller, Path((org, is
         .call(move |c| {
             let mut v = load_issue_json(c, &p, id, "24h")?.expect("exists");
             v["stats"]["30d"] = issue_stats(c, id, "14d")?;
-            let mut st = c.prepare("SELECT id, type, data, user_id, created_at FROM issue_activity WHERE issue_id = ? ORDER BY created_at DESC, id DESC LIMIT 100")?;
-            let act = st
+            let mut st = c.prepare(
+                "SELECT a.id, a.type, a.data, a.user_id, a.created_at, u.name, u.email FROM issue_activity a LEFT JOIN users u ON u.id = a.user_id
+                 WHERE a.issue_id = ? ORDER BY a.created_at DESC, a.id DESC LIMIT 100",
+            )?;
+            let mut act = st
                 .query_map([id], |r| {
+                    let user = match r.get::<_, Option<i64>>(3)? {
+                        Some(uid) => json!({"id": uid.to_string(), "name": r.get::<_, Option<String>>(5)?, "email": r.get::<_, Option<String>>(6)?}),
+                        None => Value::Null,
+                    };
                     Ok(json!({"id": r.get::<_, i64>(0)?.to_string(), "type": r.get::<_, String>(1)?,
                               "data": serde_json::from_str::<Value>(&r.get::<_, String>(2)?).unwrap_or(Value::Null),
-                              "user": r.get::<_, Option<i64>>(3)?, "dateCreated": iso(r.get(4)?)}))
+                              "user": user, "dateCreated": iso(r.get(4)?)}))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
+            // As Sentry's activity list ends with a synthetic "first seen" entry at the issue's
+            // first event (src/sentry/models/activity.py, get_activities_for_group).
+            act.push(json!({"id": "0", "type": "first_seen", "data": {}, "user": null, "dateCreated": v["firstSeen"]}));
             v["activity"] = Value::Array(act);
             v["userReportCount"] = json!(c.query_row("SELECT COUNT(*) FROM feedback WHERE issue_id = ?", [id], |r| r.get::<_, i64>(0))?);
             v["tags"] = tags_summary(c, id, 5)?;

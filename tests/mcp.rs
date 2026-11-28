@@ -57,7 +57,14 @@ async fn legacy_lifecycle_and_tools() {
 
     let (_, v) = rpc(&t, tok, Some("2025-06-18"), json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})).await;
     let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, vec!["list_projects", "get_project_overview", "list_issues", "get_issue", "get_event", "list_issue_events", "get_release_health", "update_issue"]);
+    assert_eq!(
+        names,
+        vec![
+            "list_projects", "get_project_overview", "list_issues", "get_issue", "get_event", "list_issue_events", "get_release_health",
+            "get_issue_tag_values", "get_issue_chart", "get_issue_activity", "find_related_issues", "get_event_attachment", "get_usage",
+            "list_alert_rules", "update_issue"
+        ]
+    );
     assert!(v["result"].get("resultType").is_none(), "2026 fields stay out of legacy answers");
 
     let call = |id: i64, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
@@ -152,4 +159,83 @@ async fn transport_guards() {
         .body(Body::from(json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string()))
         .unwrap();
     assert_eq!(t.request(req).await.0, StatusCode::FORBIDDEN);
+}
+
+/// The exception fixture with the game's own diagnostics in `extra` (as the game sets them with
+/// `SetExtra`, JSON in a string) and a Player.log attachment item, as sentry-dotnet attaches files.
+fn exception_with_extra_and_log() -> Vec<u8> {
+    let raw = fixture("crashlab-mac/exception.envelope");
+    let mut lines = raw.split(|b| *b == b'\n');
+    let head = lines.next().unwrap().to_vec();
+    let _item = lines.next().unwrap();
+    let payload = lines.next().unwrap();
+    let mut ev: Value = serde_json::from_slice(payload).unwrap();
+    ev["extra"] = json!({
+        "load": "{\"phase\":\"playing\",\"scene\":\"Lobby\",\"longest_frame_ms\":485}",
+        "memory": "{\"allocated_mb\":415,\"mono_heap_mb\":62}",
+        "build": "nightly-42",
+    });
+    let ev = serde_json::to_vec(&ev).unwrap();
+    let log = (1..=300).map(|i| format!("[{i:03}] frame ok")).collect::<Vec<_>>().join("\n") + "\nNullReferenceException at Inventory.CountItems";
+    let mut out = head;
+    out.extend_from_slice(format!("\n{{\"type\":\"event\",\"length\":{}}}\n", ev.len()).as_bytes());
+    out.extend_from_slice(&ev);
+    out.extend_from_slice(format!("\n{{\"type\":\"attachment\",\"length\":{},\"filename\":\"Player.log\",\"content_type\":\"text/plain\"}}\n", log.len()).as_bytes());
+    out.extend_from_slice(log.as_bytes());
+    out.push(b'\n');
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn diagnostics_tools() {
+    let t = TestApp::new();
+    t.store_pdb();
+    t.send_envelope(exception_with_extra_and_log()).await;
+    for f in ["nullref", "caught"] {
+        t.send_envelope(fixture(&format!("crashlab-mac/{f}.envelope"))).await;
+    }
+    t.drain().await;
+    let tok = t.user_token.clone();
+    let call = |name: &'static str, args: Value| {
+        let (t, tok) = (&t, tok.clone());
+        async move {
+            let (_, v) = rpc(t, Some(&tok), Some("2025-06-18"), json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})).await;
+            assert_eq!(v["result"]["isError"], json!(false), "{name}: {v}");
+            v
+        }
+    };
+
+    // The game's own data reaches the model, JSON strings expanded.
+    let out = text(&call("get_issue", json!({"issue": "MY-GAME-1"})).await);
+    assert!(out.contains("### Additional data"), "{out}");
+    assert!(out.contains(r#"- load: {"longest_frame_ms":485,"phase":"playing","scene":"Lobby"}"#), "{out}");
+    assert!(out.contains("- build: nightly-42"), "{out}");
+
+    let out = text(&call("get_issue_tag_values", json!({"issue": "MY-GAME-1", "tag": "os"})).await);
+    assert!(out.starts_with("os on MY-GAME-1 (1 events):\n- 100.0%  macOS 27.0.1"), "{out}");
+
+    let out = text(&call("get_issue_chart", json!({"issue": "MY-GAME-1", "period": "14d"})).await);
+    assert!(out.contains("(1 in total, peak 1 per day)"), "{out}");
+
+    let out = text(&call("get_issue_activity", json!({"issue": "MY-GAME-1"})).await);
+    assert!(out.contains("first_seen"), "{out}");
+
+    // nullref and exception both blame Inventory: related by culprit or type.
+    let out = text(&call("find_related_issues", json!({"issue": "MY-GAME-1"})).await);
+    assert!(out.contains("Same culprit") && out.contains("MY-GAME-"), "{out}");
+
+    // Attachments: listed, then the log's last lines.
+    let out = text(&call("get_event_attachment", json!({"issue": "MY-GAME-1"})).await);
+    assert!(out.contains("Player.log"), "{out}");
+    let id = out.split("- id ").nth(1).unwrap().split(':').next().unwrap().to_string();
+    let v = call("get_event_attachment", json!({"issue": "MY-GAME-1", "attachment": id, "lines": 20})).await;
+    let out = text(&v);
+    assert!(out.starts_with("Player.log: last 20 of 301 lines"), "{out}");
+    assert!(out.contains("NullReferenceException at Inventory.CountItems") && !out.contains("[100] frame ok"), "{out}");
+
+    let out = text(&call("get_usage", json!({"period": "24h"})).await);
+    assert!(out.contains("accepted"), "{out}");
+
+    let out = text(&call("list_alert_rules", json!({})).await);
+    assert_eq!(out, "studio/my-game has no alert rules.");
 }

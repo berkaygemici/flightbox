@@ -65,7 +65,7 @@ export interface Issue {
   activity?: Activity[]; tags?: TagSummary[]; userReportCount?: number; latestEventId?: string | null;
   grouping?: { variant: string; components: string[] };
 }
-export interface Activity { id: string; type: string; data: Record<string, unknown>; dateCreated: string }
+export interface Activity { id: string; type: string; data: Record<string, unknown>; dateCreated: string; user?: { id: string; name: string | null; email: string | null } | null }
 export interface TagSummary { key: string; totalValues: number; uniqueValues: number; topValues: { value: string; count: number }[] }
 export interface Frame {
   function?: string; module?: string; filename?: string; abs_path?: string; lineno?: number; colno?: number; in_app?: boolean;
@@ -83,6 +83,7 @@ export interface Event {
   contexts: Record<string, Record<string, unknown>>; sdk: { name?: string; version?: string } | null; tags: { key: string; value: string }[];
   errors: { type: string; message?: string }[]; entries: EventEntry[]; previousEventID?: string | null; nextEventID?: string | null;
   attachments: { id: string; name: string; type: string; size: number; mimetype: string | null }[];
+  extra?: Record<string, unknown>;
 }
 export interface Health {
   sessions: number; crashed: number; abnormal: number; unhandled: number; errored: number; users: number; crashed_users: number;
