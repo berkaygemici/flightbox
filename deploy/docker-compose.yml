@@ -1,0 +1,36 @@
+# flightbox + Symbolicator. Both share the debug file store: flightbox writes uploads to
+# /data/difs, Symbolicator reads the same directory as a filesystem source.
+#
+#   FLIGHTBOX_URL=https://crash.example.com docker compose up -d
+#   docker compose exec flightbox flightbox init --org my-studio --project my-game --email me@example.com --password '...'
+services:
+  flightbox:
+    build: ..
+    image: flightbox:latest
+    restart: unless-stopped
+    ports:
+      - "${FLIGHTBOX_PORT:-8899}:8899"
+    environment:
+      FLIGHTBOX_URL: ${FLIGHTBOX_URL:?set FLIGHTBOX_URL to the public base URL}
+      FLIGHTBOX_SYMBOLICATOR_URL: http://symbolicator:3021
+      FLIGHTBOX_SYMBOLICATOR_STORE_PATH: /flightbox/difs
+      RUST_LOG: info,goblin=error,symbolic=warn
+    volumes:
+      - flightbox-data:/data
+    mem_limit: 512m
+    depends_on: [symbolicator]
+
+  symbolicator:
+    image: ghcr.io/getsentry/symbolicator:latest
+    restart: unless-stopped
+    command: ["run", "-c", "/etc/symbolicator.yml"]
+    volumes:
+      - ./symbolicator.yml:/etc/symbolicator.yml:ro
+      - symbolicator-cache:/data
+      - flightbox-data:/flightbox:ro
+    # The store lives at /flightbox/difs inside this container.
+    mem_limit: 1536m
+
+volumes:
+  flightbox-data:
+  symbolicator-cache:

@@ -1,0 +1,22 @@
+# flightbox: one static-ish binary on a slim Debian base.
+FROM rust:1-bookworm AS build
+WORKDIR /src
+# Keep the build gentle on small machines.
+ARG JOBS=4
+ENV CARGO_BUILD_JOBS=$JOBS
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+# Integration tests are not part of the image; the crate builds without them.
+RUN mkdir -p tests && cargo build --release --locked --bin flightbox && strip target/release/flightbox
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home /data flightbox && mkdir -p /data && chown flightbox /data
+COPY --from=build /src/target/release/flightbox /usr/local/bin/flightbox
+USER flightbox
+ENV FLIGHTBOX_DATA=/data FLIGHTBOX_LISTEN=0.0.0.0:8899
+EXPOSE 8899
+VOLUME /data
+HEALTHCHECK --interval=30s --timeout=5s CMD ["/bin/sh", "-c", "exec 3<>/dev/tcp/127.0.0.1/8899 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3"]
+ENTRYPOINT ["flightbox"]
+CMD ["serve"]

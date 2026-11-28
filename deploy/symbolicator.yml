@@ -1,0 +1,17 @@
+# Symbolicator for flightbox, sized for a small shared machine.
+# Defaults (Symbolicator config.rs) keep up to ~3.5 GB of in-memory caches; these keep it well
+# under a gigabyte. Files on disk (/data) do the heavy lifting and survive restarts.
+bind: "0.0.0.0:3021"
+cache_dir: "/data"
+logging:
+  level: warn
+max_concurrent_requests: 4
+caches:
+  in_memory:
+    object_meta_capacity: 16777216      # 16 MiB (default 100 MiB)
+    cficaches_capacity: 67108864        # 64 MiB (default 400 MiB)
+    fileinbundle_capacity: 33554432     # 32 MiB (default 3 GiB, mostly for JavaScript)
+  downloaded:
+    max_unused_for: 14d
+  derived:
+    max_unused_for: 14d
