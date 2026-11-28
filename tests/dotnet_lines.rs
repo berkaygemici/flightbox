@@ -92,3 +92,17 @@ fn abs_path_is_the_mapped_source_root() {
     let line = pdb().lookup(0x0e, 0x3).unwrap();
     assert_eq!(line.abs_path, "/crashlab/Assets/CrashLab/Inventory.cs");
 }
+
+#[test]
+fn embedded_sources_are_read() {
+    // Unity's compiler embeds only generated sources (its MonoScript source generator), not the
+    // project's files, so source context is there for those only.
+    let pdb = pdb();
+    let line = pdb.lookup(0x0e, 0x3).unwrap();
+    assert!(pdb.source(&line.abs_path).is_none());
+    let generated = "/crashlab/Unity.SourceGenerators/Unity.MonoScriptGenerator.MonoScriptInfoGenerator/AssemblyMonoScriptTypes.generated.cs";
+    let src = pdb.source(generated).expect("generated source is embedded");
+    let (pre, _, post) = flightbox::dotnet::context_lines(src, 3, 5).unwrap();
+    assert_eq!(pre.len(), 2);
+    assert_eq!(post.len(), 5);
+}

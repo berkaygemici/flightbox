@@ -22,11 +22,16 @@ pub enum PpdbError {
     Io(#[from] std::io::Error),
 }
 
-/// A Portable PDB turned into a compact, owned line table.
+/// A Portable PDB turned into a compact, owned line table, plus the source files it embeds
+/// (Unity's compiler embeds them; Sentry shows them as source context).
 pub struct PpdbLines {
     cache_bytes: Vec<u8>,
     pub debug_id: DebugId,
+    sources: std::collections::HashMap<String, String>,
 }
+
+/// Embedded sources larger than this in total are not kept in memory.
+const MAX_EMBEDDED_SOURCES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedLine {
@@ -43,10 +48,28 @@ impl PpdbLines {
         let mut cache_bytes = Vec::new();
         converter.serialize(&mut cache_bytes)?;
         let debug_id = PortablePdbCache::parse(&cache_bytes)?.debug_id();
+        let mut sources = std::collections::HashMap::new();
+        let mut total = 0usize;
+        if let Ok(iter) = pdb.get_embedded_sources() {
+            for src in iter.flatten() {
+                let Ok(content) = src.get_contents() else { continue };
+                total += content.len();
+                if total > MAX_EMBEDDED_SOURCES {
+                    break;
+                }
+                sources.insert(src.get_path().to_string(), String::from_utf8_lossy(&content).into_owned());
+            }
+        }
         Ok(PpdbLines {
             cache_bytes,
             debug_id,
+            sources,
         })
+    }
+
+    /// The embedded source file for `abs_path` as the line table names it.
+    pub fn source(&self, abs_path: &str) -> Option<&str> {
+        self.sources.get(abs_path).map(String::as_str)
     }
 
     /// Resolves a frame: `function_id` is the method token, `il_offset` the IL offset.
@@ -61,6 +84,17 @@ impl PpdbLines {
             lineno: info.line,
         })
     }
+}
+
+/// Sentry's source context: up to 5 lines before and after `lineno` (1-based).
+pub fn context_lines(source: &str, lineno: u32, around: usize) -> Option<(Vec<String>, String, Vec<String>)> {
+    let lines: Vec<&str> = source.lines().collect();
+    let idx = (lineno as usize).checked_sub(1)?;
+    let line = lines.get(idx)?;
+    let trim = |s: &str| s.trim_end_matches('\r').chars().take(256).collect::<String>();
+    let pre = lines[idx.saturating_sub(around)..idx].iter().map(|l| trim(l)).collect();
+    let post = lines[idx + 1..(idx + 1 + around).min(lines.len())].iter().map(|l| trim(l)).collect();
+    Some((pre, trim(line), post))
 }
 
 /// Parses `0x1b` / `27` as sent in `instruction_addr` and `function_id`.

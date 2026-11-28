@@ -117,8 +117,13 @@ pub fn symbolicate_managed(event: &mut Value, store: &DifStore, cache: &PpdbCach
             if let Some(line) = lines.lookup(token as u32, il as u32) {
                 let obj = frame.as_object_mut().expect("frame object");
                 obj.insert("filename".into(), Value::String(line.filename));
-                obj.insert("abs_path".into(), Value::String(line.abs_path));
+                obj.insert("abs_path".into(), Value::String(line.abs_path.clone()));
                 obj.insert("lineno".into(), Value::from(line.lineno));
+                if let Some((pre, ctx, post)) = lines.source(&line.abs_path).and_then(|src| crate::dotnet::context_lines(src, line.lineno, 5)) {
+                    obj.insert("pre_context".into(), Value::from(pre));
+                    obj.insert("context_line".into(), Value::from(ctx));
+                    obj.insert("post_context".into(), Value::from(post));
+                }
                 let data = obj.entry("data").or_insert_with(|| Value::Object(Default::default()));
                 if let Some(d) = data.as_object_mut() {
                     d.insert("symbolicated".into(), Value::Bool(true));
