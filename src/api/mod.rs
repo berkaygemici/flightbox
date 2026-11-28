@@ -2,6 +2,7 @@
 //! Paths, payloads and response shapes follow Sentry's API as `sentry-cli` 3.x uses it
 //! (`src/api/mod.rs` in sentry-cli).
 
+pub mod alert_rules;
 pub mod bootstrap;
 pub mod difs;
 pub mod issues;
@@ -29,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .merge(difs::router())
         .merge(releases::router())
         .merge(issues::router())
+        .merge(alert_rules::router())
 }
 
 /// An authenticated API caller (`Authorization: Bearer <token>`).

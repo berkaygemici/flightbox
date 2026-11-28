@@ -339,6 +339,21 @@ CREATE TABLE jobs (
 );
 CREATE INDEX jobs_by_run_after ON jobs (run_after);
 "#,
+    // v2: an alert fire is keyed by its reason too (one rule may fire for an issue twice in the
+    // same second: new issue and frequency).
+    r#"
+CREATE TABLE alert_fires_v2 (
+    rule_id INTEGER NOT NULL REFERENCES alert_rules(id) ON DELETE CASCADE,
+    issue_id INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    fired_at INTEGER NOT NULL,
+    delivered INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (rule_id, issue_id, reason, fired_at)
+) WITHOUT ROWID;
+INSERT INTO alert_fires_v2 (rule_id, issue_id, reason, fired_at, delivered) SELECT rule_id, issue_id, reason, fired_at, delivered FROM alert_fires;
+DROP TABLE alert_fires;
+ALTER TABLE alert_fires_v2 RENAME TO alert_fires;
+"#,
 ];
 
 #[derive(Clone)]
@@ -555,6 +570,13 @@ mod tests {
         assert_eq!(pr.id, p);
         assert_eq!(pr.event_retention_days, 90);
         assert!(key_by_public_key(&conn, "nope").unwrap().is_none());
+    }
+
+    #[test]
+    fn migrations_reach_latest() {
+        let db = Db::open_in_memory().unwrap();
+        let v: i64 = db.lock().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA.len() as i64);
     }
 
     #[test]
