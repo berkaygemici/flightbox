@@ -1,0 +1,283 @@
+/* Shared component styles (the components live in src/components). */
+
+.empty-state {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  padding: 56px 24px;
+  color: var(--ink-2);
+}
+.empty-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  color: var(--ink-3);
+  background: var(--sheet);
+  box-shadow: var(--shadow-md);
+}
+.empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+.empty-body {
+  margin-top: 5px;
+  max-width: 420px;
+  font-size: 13.5px;
+  color: var(--ink-3);
+  text-wrap: pretty;
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 160px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.tick-bump {
+  animation: tick-bump 1.6s ease-out;
+}
+@keyframes tick-bump {
+  from {
+    color: var(--brand-ink);
+  }
+}
+
+/* ---- Tabs ---- */
+.tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px rgb(24 24 27 / 0.03);
+}
+.tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+  transition: color 0.15s;
+  white-space: nowrap;
+}
+.tab:hover {
+  color: var(--ink);
+}
+.tab.on {
+  color: var(--ink);
+}
+.tab-ind {
+  position: absolute;
+  inset: 0;
+  border-radius: 7px;
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgb(24 24 27 / 0.08), 0 0 0 1px rgb(24 24 27 / 0.05);
+}
+.tab-label,
+.tab-count {
+  position: relative;
+}
+.tab-count {
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+  color: var(--ink-3);
+  background: rgb(24 24 27 / 0.06);
+  font-variant-numeric: tabular-nums;
+}
+.tab.on .tab-count {
+  color: var(--ink-2);
+}
+.tab-count.crash {
+  color: var(--crash-ink);
+  background: var(--crash-soft);
+}
+.tab-count.regressed {
+  color: var(--regressed-ink);
+  background: var(--regressed-soft);
+}
+.tab-count.new {
+  color: var(--new-ink);
+  background: var(--new-soft);
+}
+
+/* ---- Level mark: a short rounded bar ---- */
+.level-mark {
+  display: inline-block;
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--c);
+  flex-shrink: 0;
+}
+.level-mark.is-crash {
+  width: 4px;
+  box-shadow: 0 0 0 3px rgb(229 48 63 / 0.12);
+}
+
+/* ---- Meter ---- */
+.meter {
+  position: relative;
+  display: inline-block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgb(24 24 27 / 0.04);
+}
+.meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--ink-4);
+}
+.meter.t-good .meter-fill {
+  background: var(--good);
+}
+.meter.t-warn .meter-fill {
+  background: var(--warning);
+}
+.meter.t-bad .meter-fill {
+  background: var(--crash);
+}
+.health-good {
+  color: var(--good-ink);
+}
+.health-warn {
+  color: var(--warning-ink);
+}
+.health-bad {
+  color: var(--crash-ink);
+}
+.health-none {
+  color: var(--ink-3);
+}
+
+/* ---- Charts ---- */
+.spark {
+  overflow: visible;
+}
+.tchart {
+  position: relative;
+  width: 100%;
+  user-select: none;
+}
+.tchart svg {
+  overflow: visible;
+}
+.tchart-ax {
+  font-size: 10.5px;
+  fill: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.tchart-tip {
+  position: absolute;
+  top: -6px;
+  width: 160px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgb(255 255 255 / 0.96);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-lg);
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 2;
+  animation: tip-in 0.12s var(--ease);
+}
+.tchart-tip-t {
+  margin-bottom: 5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.tchart-tip-r {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-2);
+  line-height: 1.7;
+}
+.tchart-tip-r b {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--ink);
+}
+.sw {
+  width: 8px;
+  height: 8px;
+  border-radius: 2.5px;
+  flex-shrink: 0;
+}
+
+/* ---- Toasts ---- */
+.toaster {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  translate: -50% 0;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  z-index: 80;
+  pointer-events: none;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 8px 0 10px;
+  border-radius: 11px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #fff;
+  background: #1c1c20;
+  box-shadow: 0 10px 30px -6px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.06);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+.toast:not(:has(.toast-act)) {
+  padding-right: 14px;
+}
+.toast-ic {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--good);
+}
+.toast.error .toast-ic {
+  background: var(--crash);
+}
+.toast-act {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 550;
+  color: #fff;
+  background: rgb(255 255 255 / 0.12);
+  transition: background 0.15s;
+}
+.toast-act:hover {
+  background: rgb(255 255 255 / 0.2);
+}

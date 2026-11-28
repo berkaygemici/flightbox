@@ -97,4 +97,32 @@ export interface Overview {
   events: [number, number][]; crashes: [number, number][]; newIssues: number; regressions: number; usersAffected: number;
   unresolvedIssues: number; releases: { version: string; health: Health }[];
 }
-export interface Feedback { id: string; eventID: string | null; name: string | null; email: string | null; comments: string; dateCreated: string }
+export interface Feedback {
+  id: string; eventID: string | null; name: string | null; email: string | null; comments: string; dateCreated: string;
+  issue?: { id: string; shortId: string; title: string } | null;
+}
+/** A row of `/projects/{org}/{project}/events/` and `/issues/{id}/events/`. */
+export interface EventSummary {
+  eventID: string; dateCreated: string; title: string; level: string; release: string | null; environment: string | null;
+  groupID?: string | null; shortId?: string | null; user?: Record<string, unknown> | null; tags?: { key: string; value: string }[];
+}
+/** One row of `/projects/{org}/{project}/stats/`: hourly ingest outcomes. */
+export interface Outcome { timestamp: string; category: string; outcome: string; reason: string; quantity: number }
+export interface ClientKey {
+  id: string; name: string; isActive: boolean; dateCreated: string; dsn: { public: string; minidump: string };
+  rateLimit: { count: number; window: number } | null;
+}
+export interface AlertCondition { type: string; count?: number; window_minutes?: number; threshold?: number; min_sessions?: number }
+export interface AlertRule {
+  id: string; name: string; conditions: AlertCondition[]; filters: { environment?: string[] } | null;
+  actions: { type: string; webhook_url?: string }[]; frequency_minutes: number; lastFired: string | null; dateCreated?: string;
+}
+export interface DebugFile {
+  id: string; objectName: string; debugId: string; symbolType: string; cpuName: string | null; size?: number; dateCreated: string;
+  data: { features: string[] };
+}
+export interface Member { id: string; email: string; name: string; isAdmin: boolean; dateJoined: string; hasPassword?: boolean }
+export interface ApiToken { id: string; name: string | null; scopes: string[]; dateCreated: string; lastUsed?: string | null; tokenLastCharacters?: string }
+export interface ProjectDetail extends Project { eventRetentionDays: number; minidumpRetentionDays: number }
+export interface Commit { id: string; message: string | null; author?: { name?: string; email?: string } | null; dateCreated?: string | null }
+export interface Deploy { id: string; environment: string; name: string | null; dateStarted: string | null; dateFinished: string }

@@ -1,4 +1,4 @@
-//! The web UI: the Svelte app in `web/` is built to `web/dist` and embedded in the binary, so the
+//! The web UI: the React app in `web/` is built to `web/dist` and embedded in the binary, so the
 //! service stays one file. Unknown paths outside the API serve `index.html` (client routing).
 
 use axum::body::Body;
