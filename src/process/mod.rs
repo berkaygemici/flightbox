@@ -4,6 +4,7 @@ pub mod issues;
 pub mod managed;
 pub mod native;
 pub mod normalize;
+pub mod scrub;
 pub mod sessions;
 
 use std::path::PathBuf;
@@ -207,6 +208,8 @@ impl Processor {
         let managed = managed::symbolicate_managed(event, &self.store, &self.ppdb);
         let mut missing = managed.missing.clone();
         missing.extend(missing_native_debug_ids_pub(event));
+        // Before anything is stored or derived from the event (tags, users, grouping).
+        scrub::scrub_event(event, &scrub::ScrubConfig::from_project_settings(&project.settings));
         self.grouper.classify(event);
         let grouping = self.grouper.group(event);
         let summary = summarize(event);
@@ -261,6 +264,7 @@ impl Processor {
         let dir = self.attachments_dir().join(project.id.to_string()).join(&event_id[..2.min(event_id.len())]).join(event_id);
         tokio::fs::create_dir_all(&dir).await?;
         let mut rows = Vec::new();
+        let scrub_cfg = scrub::ScrubConfig::from_project_settings(&project.settings);
         for (i, a) in items.iter().enumerate() {
             let name = a.filename().unwrap_or("attachment").to_string();
             let safe: String = name
@@ -268,10 +272,12 @@ impl Processor {
                 .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
                 .collect();
             let path = dir.join(format!("{i}-{safe}"));
-            tokio::fs::write(&path, &a.payload).await?;
+            let scrubbed = scrub::scrub_text_attachment(&name, a.content_type(), &a.payload, &scrub_cfg);
+            let data: &[u8] = scrubbed.as_deref().unwrap_or(&a.payload);
+            tokio::fs::write(&path, data).await?;
             let sha1 = {
                 use sha1::Digest;
-                hex::encode(sha1::Sha1::digest(&a.payload))
+                hex::encode(sha1::Sha1::digest(data))
             };
             let is_dump = a.attachment_type() == "event.minidump";
             let retention_days = if is_dump { project.minidump_retention_days } else { project.event_retention_days };
@@ -279,7 +285,7 @@ impl Processor {
                 name,
                 a.content_type().map(str::to_string),
                 a.attachment_type().to_string(),
-                a.payload.len() as i64,
+                data.len() as i64,
                 sha1,
                 path.to_string_lossy().to_string(),
                 now_s() + retention_days * 86400,

@@ -38,6 +38,10 @@ async fn real_unity_envelopes_become_issues() {
         .collect();
     assert_eq!(lines, vec![("CrashLab.cs".into(), 59), ("Inventory.cs".into(), 12), ("Inventory.cs".into(), 19)]);
     assert!(ev.get("missing_debug_ids").is_none());
+    // Scrubbed before storage: the machine name and the user directory in module paths.
+    assert!(ev.pointer("/contexts/device/name").is_none(), "device name was sent ({})", "player-mac");
+    let code_file = ev.pointer("/debug_meta/images/0/code_file").unwrap().as_str().unwrap();
+    assert!(code_file.starts_with("/Users/[user]/"), "{code_file}");
 
     let title = t.query_str("SELECT title || ' | ' || culprit FROM issues WHERE short_id = 1");
     assert_eq!(title, "System.InvalidOperationException: Inventory owner is missing | Inventory in CountItems");
