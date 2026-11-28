@@ -1034,7 +1034,7 @@ async fn project_overview(
                 |r| r.get(0),
             )?;
             let mut st = c.prepare(
-                "SELECT r.version FROM releases r JOIN release_projects rp ON rp.release_id = r.id WHERE rp.project_id = ? ORDER BY r.date_created DESC LIMIT 5",
+                "SELECT r.version FROM releases r JOIN release_projects rp ON rp.release_id = r.id WHERE rp.project_id = ? ORDER BY r.date_created DESC, r.id DESC LIMIT 5",
             )?;
             let versions = st.query_map([p.id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
             let mut releases = Vec::new();

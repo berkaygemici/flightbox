@@ -224,3 +224,16 @@ async fn unknown_api_paths_are_json_404_and_others_serve_the_app() {
         assert!(h.get("content-type").unwrap().to_str().unwrap().starts_with("text/html"));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overview_lists_the_newest_release_first() {
+    let t = TestApp::new();
+    // Created within the same second, as a build script does: creation order decides.
+    for v in ["my-game@1.0.0", "my-game@1.1.0"] {
+        let (s, _) = t.api("POST", "/api/0/organizations/studio/releases/", Some(json!({"version": v, "projects": ["my-game"]}))).await;
+        assert_eq!(s, StatusCode::CREATED);
+    }
+    let (_, v) = t.api("GET", "/api/0/projects/studio/my-game/overview/?statsPeriod=24h", None).await;
+    let versions: Vec<&str> = v["releases"].as_array().unwrap().iter().map(|r| r["version"].as_str().unwrap()).collect();
+    assert_eq!(versions, vec!["my-game@1.1.0", "my-game@1.0.0"]);
+}
