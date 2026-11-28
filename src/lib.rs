@@ -1,3 +1,6 @@
+pub mod alerts;
+pub mod api;
+pub mod app;
 pub mod auth;
 pub mod capture;
 pub mod db;
@@ -7,4 +10,8 @@ pub mod dotnet;
 pub mod envelope;
 pub mod grouping;
 pub mod process;
+pub mod ratelimit;
+pub mod reprocess;
+pub mod retention;
 pub mod server;
+pub mod worker;

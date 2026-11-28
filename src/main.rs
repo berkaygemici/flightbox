@@ -1,37 +1,105 @@
 use std::sync::Arc;
 
-use flightbox::capture::Capture;
-use flightbox::server::{AppState, router};
+use flightbox::app::{App, Config};
+
+const USAGE: &str = "flightbox — a small crash and error collector for Unity games
+
+usage:
+  flightbox [serve]                         run the server (configured with FLIGHTBOX_* env vars)
+  flightbox init --org <slug> --project <slug> [--email <e> --password <p>]
+                                            create an organization, project, DSN key and an
+                                            admin user with an API token for sentry-cli
+  flightbox token --email <e> [--name <n>]  create another API token for a user
+  flightbox difs-import <store> <file>...   put local debug files into a debug file store
+
+environment:
+  FLIGHTBOX_LISTEN                 address to listen on (0.0.0.0:8899)
+  FLIGHTBOX_DATA                   data directory (./data)
+  FLIGHTBOX_URL                    public base URL, used in DSNs and upload URLs
+  FLIGHTBOX_SYMBOLICATOR_URL       Symbolicator for native crashes (e.g. http://127.0.0.1:3021)
+  FLIGHTBOX_SYMBOLICATOR_STORE_PATH  the debug file store as Symbolicator sees it
+  FLIGHTBOX_PUBLIC_SYMBOL_SOURCES  query Microsoft's and Unity's symbol servers (1)
+  FLIGHTBOX_CAPTURE_DIR            also write every ingest request to this directory
+";
+
+fn arg(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,goblin=error,symbolic=warn".into()),
         )
         .init();
 
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("difs-import") {
-        return difs_import(&args[2..]);
+    match args.get(1).map(String::as_str) {
+        None | Some("serve") => serve().await,
+        Some("init") => init(&args[2..]),
+        Some("token") => token(&args[2..]),
+        Some("difs-import") => difs_import(&args[2..]),
+        Some("-h" | "--help" | "help") => {
+            print!("{USAGE}");
+            Ok(())
+        }
+        Some(other) => anyhow::bail!("unknown command {other:?}\n\n{USAGE}"),
     }
+}
 
-    let listen = std::env::var("FLIGHTBOX_LISTEN").unwrap_or_else(|_| "0.0.0.0:8899".into());
-    let capture = match std::env::var("FLIGHTBOX_CAPTURE_DIR") {
-        Ok(dir) if !dir.is_empty() => Some(Capture::new(dir)?),
-        _ => None,
-    };
-    if let Some(c) = &capture {
+async fn serve() -> anyhow::Result<()> {
+    let config = Config::from_env();
+    let app = App::open(config)?;
+    if let Some(c) = &app.capture {
         tracing::info!("capturing raw requests to {}", c.dir().display());
     }
-    let state = Arc::new(AppState {
-        capture,
-        max_body: 100 * 1024 * 1024,
-    });
+    match &app.config.symbolicator {
+        Some(s) => tracing::info!("native crashes: symbolicator at {}", s.url),
+        None => tracing::warn!("FLIGHTBOX_SYMBOLICATOR_URL is not set: minidumps are stored but not symbolicated"),
+    }
+    tokio::spawn(flightbox::worker::run(Arc::clone(&app)));
+    let listener = tokio::net::TcpListener::bind(&app.config.listen).await?;
+    tracing::info!("listening on {}", app.config.listen);
+    axum::serve(
+        listener,
+        flightbox::server::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
+    Ok(())
+}
 
-    let listener = tokio::net::TcpListener::bind(&listen).await?;
-    tracing::info!("listening on {listen}");
-    axum::serve(listener, router(state)).await?;
+fn init(args: &[String]) -> anyhow::Result<()> {
+    let org = arg(args, "--org").ok_or_else(|| anyhow::anyhow!("--org is required"))?;
+    let project = arg(args, "--project").ok_or_else(|| anyhow::anyhow!("--project is required"))?;
+    let config = Config::from_env();
+    std::fs::create_dir_all(&config.data_dir)?;
+    let db = flightbox::db::Db::open(&config.data_dir.join("flightbox.db"))?;
+    let out = flightbox::api::bootstrap::init(
+        &db,
+        &org,
+        &project,
+        arg(args, "--email").as_deref(),
+        arg(args, "--password").as_deref(),
+        config.public_url.as_deref(),
+    )?;
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(())
+}
+
+fn token(args: &[String]) -> anyhow::Result<()> {
+    let email = arg(args, "--email").ok_or_else(|| anyhow::anyhow!("--email is required"))?;
+    let name = arg(args, "--name").unwrap_or_else(|| "cli".into());
+    let config = Config::from_env();
+    let db = flightbox::db::Db::open(&config.data_dir.join("flightbox.db"))?;
+    let conn = db.lock();
+    let user_id: i64 = conn.query_row("SELECT id FROM users WHERE email = ?", [&email], |r| r.get(0))?;
+    let t = flightbox::api::tokens::create_token(&conn, Some(user_id), &name, flightbox::api::tokens::ALL_SCOPES)?;
+    println!("{t}");
     Ok(())
 }
 
