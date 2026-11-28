@@ -29,7 +29,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/0/organizations/{org}/issues/{issue}/events/{event}/", get(issue_event))
         .route("/api/0/organizations/{org}/issues/{issue}/tags/", get(issue_tags))
         .route("/api/0/organizations/{org}/issues/{issue}/tags/{key}/values/", get(issue_tag_values))
-        .route("/api/0/organizations/{org}/issues/{issue}/hashes/", get(issue_hashes))
         .route("/api/0/organizations/{org}/issues/{issue}/user-feedback/", get(issue_feedback))
         .route("/api/0/organizations/{org}/issues/{issue}/external-links/", get(list_links).post(create_link))
         .route("/api/0/organizations/{org}/issues/{issue}/external-links/{link}/", axum::routing::delete(delete_link))
@@ -184,7 +183,7 @@ struct ListQuery {
 }
 
 /// `environment` may be repeated, so it is read from the raw query.
-fn query_values(raw: &Option<String>, key: &str) -> Vec<String> {
+pub(crate) fn query_values(raw: &Option<String>, key: &str) -> Vec<String> {
     raw.as_deref()
         .unwrap_or("")
         .split('&')
@@ -313,7 +312,7 @@ async fn list_project_issues(
 }
 
 /// Finds an issue of the organization by numeric id or short id (`PROJ-1A`).
-async fn find_issue(app: &AppState, caller: &Caller, org: &str, issue: &str) -> Result<(ProjectRow, i64), ApiError> {
+pub(crate) async fn find_issue(app: &AppState, caller: &Caller, org: &str, issue: &str) -> Result<(ProjectRow, i64), ApiError> {
     caller.check_org(org)?;
     let (o, i) = (org.to_string(), issue.to_string());
     app.db
@@ -919,20 +918,6 @@ async fn issue_tag_values(State(app): State<AppState>, caller: Caller, Path((org
                               "firstSeen": iso(r.get(2)?), "lastSeen": iso(r.get(3)?)}))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await?;
-    Ok(Json(Value::Array(v)))
-}
-
-async fn issue_hashes(State(app): State<AppState>, caller: Caller, Path((org, issue)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
-    caller.require("event:read")?;
-    let (_, id) = find_issue(&app, &caller, &org, &issue).await?;
-    let v = app
-        .db
-        .call(move |c| {
-            let mut st = c.prepare("SELECT hash FROM grouphashes WHERE issue_id = ? ORDER BY hash")?;
-            let rows = st.query_map([id], |r| Ok(json!({"id": r.get::<_, String>(0)?})))?.collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })
         .await?;

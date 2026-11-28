@@ -11,6 +11,7 @@ pub mod releases;
 pub mod search;
 pub mod setup;
 pub mod tokens;
+pub mod unmerge;
 pub mod users;
 pub mod views;
 
@@ -36,6 +37,7 @@ pub fn router() -> Router<AppState> {
         .merge(alert_rules::router())
         .merge(users::router())
         .merge(views::router())
+        .merge(unmerge::router())
         .merge(setup::router())
 }
 

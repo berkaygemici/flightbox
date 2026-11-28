@@ -131,6 +131,10 @@ const activityText = (a: Activity): string => {
       return 'Escalating';
     case 'merge':
       return 'Merged other issues into this one';
+    case 'unmerge_source':
+      return `Split ${(d.fingerprints as string[] | undefined)?.length ?? 1} fingerprint(s) off into a new issue`;
+    case 'unmerge_destination':
+      return 'Split off from another issue';
     case 'assigned':
       return `Assigned to ${String(d.assigneeName ?? d.assigneeEmail ?? 'someone')}`;
     case 'unassigned':

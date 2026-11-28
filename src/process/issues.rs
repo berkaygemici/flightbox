@@ -400,16 +400,16 @@ pub fn save_event(conn: &mut Connection, e: &EventToSave) -> anyhow::Result<Save
         // A row without an issue (stored before grouping, e.g. reprocessing) is updated in place.
         Some((row, None)) => {
             tx.execute(
-                "UPDATE events SET issue_id = ?, timestamp = ?, level = ?, title = ?, culprit = ?, tags = ?, data = ?, missing_debug_ids = ? WHERE id = ?",
-                params![issue_id, e.timestamp_ms, level, e.summary.title, e.summary.culprit, tags_json.to_string(), pack(e.event), missing, row],
+                "UPDATE events SET issue_id = ?, timestamp = ?, level = ?, title = ?, culprit = ?, tags = ?, data = ?, missing_debug_ids = ?, primary_hash = ? WHERE id = ?",
+                params![issue_id, e.timestamp_ms, level, e.summary.title, e.summary.culprit, tags_json.to_string(), pack(e.event), missing, e.grouping.hashes.first(), row],
             )?;
             row
         }
         _ => {
             tx.execute(
                 "INSERT INTO events (event_id, project_id, issue_id, timestamp, received, level, platform, release, environment,
-                                     user_key, title, culprit, tags, data, missing_debug_ids)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                     user_key, title, culprit, tags, data, missing_debug_ids, primary_hash)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     e.event_id,
                     e.project_id,
@@ -426,6 +426,7 @@ pub fn save_event(conn: &mut Connection, e: &EventToSave) -> anyhow::Result<Save
                     tags_json.to_string(),
                     pack(e.event),
                     missing,
+                    e.grouping.hashes.first(),
                 ],
             )?;
             tx.last_insert_rowid()

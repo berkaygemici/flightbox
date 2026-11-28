@@ -413,6 +413,11 @@ CREATE TABLE saved_view_stars (
     PRIMARY KEY (user_id, view_id)
 ) WITHOUT ROWID;
 "#,
+    // v7: the grouping hash each event arrived with, so a merged issue can be split again.
+    r#"
+ALTER TABLE events ADD COLUMN primary_hash TEXT;
+CREATE INDEX events_by_issue_hash ON events (issue_id, primary_hash);
+"#,
 ];
 
 #[derive(Clone)]

@@ -3638,3 +3638,52 @@ a.erow:hover {
 .view-form .btn {
   justify-self: end;
 }
+
+/* ---- Merged fingerprints (unmerge) ------------------------------------------------------------- */
+
+.merged-head {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.merged-head p {
+  flex: 1;
+  font-size: 13px;
+}
+.merged-list li {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  transition: background 0.15s;
+}
+.merged-list li:last-child {
+  border-bottom: 0;
+}
+.merged-list li.on {
+  background: var(--sunk);
+}
+.merged-t {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.merged-t b {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.merged-n {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+.merged-warn {
+  padding: 10px 18px 14px;
+}

@@ -41,6 +41,7 @@ import { toast } from '../components/Toasts';
 import { Empty, LevelMark, Loading, Menu, MenuItem, MenuLabel, MenuSep, Skeleton, Ticker, Tip } from '../components/ui';
 import { ActivityTab, AssignMenu, IssueLinks, PriorityMark, PriorityMenu, initials } from '../components/Collab';
 import { AttachmentViewer, attachmentKind, type AttachmentRef } from '../components/AttachmentViewer';
+import { MergedHashes, useIssueHashes } from '../components/MergedHashes';
 
 const shortRel = (v: string | undefined | null) => (v ? v.split('@').pop() : '');
 
@@ -60,6 +61,8 @@ export function IssueDetail({ id, tab }: { id: string; tab: string }) {
     enabled: !!issue,
   });
   const [busy, setBusy] = useState(false);
+  // Shown as a tab once an issue holds more than one fingerprint (after a merge).
+  const hashesQ = useIssueHashes(issue?.id ?? id);
 
   // A merged issue answers as the one it was merged into, and a short id as its number: the URL
   // follows, so links and the event navigation use one canonical address.
@@ -280,6 +283,9 @@ export function IssueDetail({ id, tab }: { id: string; tab: string }) {
           { k: 'events', label: 'Events', count: Number(issue.count), href: `${base}/issues/${issue.id}/events` },
           { k: 'feedback', label: 'Feedback', count: feedback.length, href: `${base}/issues/${issue.id}/feedback` },
           { k: 'activity', label: 'Activity', count: issue.numComments ?? 0, href: `${base}/issues/${issue.id}/activity` },
+          ...((hashesQ.data?.length ?? 0) > 1 || tab === 'merged'
+            ? [{ k: 'merged', label: 'Merged', count: hashesQ.data?.length ?? 0, href: `${base}/issues/${issue.id}/merged` }]
+            : []),
         ].map((t) => (
           <Link key={t.k} href={t.href} replace className={`dtab ${tab === t.k ? 'on' : ''}`}>
             {t.label}
@@ -295,6 +301,8 @@ export function IssueDetail({ id, tab }: { id: string; tab: string }) {
         <FeedbackList items={feedback} issue={issue} />
       ) : tab === 'activity' ? (
         <ActivityTab issueId={issue.id} activity={issue.activity ?? []} />
+      ) : tab === 'merged' ? (
+        <MergedHashes issueId={issue.id} />
       ) : (
         <div className="dlayout">
           <div className="dmain">

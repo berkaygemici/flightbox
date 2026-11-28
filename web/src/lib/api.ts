@@ -30,7 +30,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     }
     throw new ApiError(res.status, detail);
   }
-  const data = res.status === 204 || res.status === 202 ? (null as T) : ((await res.json()) as T);
+  // 204 has no body; 202 may (unmerge answers with the new issue) or may not.
+  const text = res.status === 204 ? '' : await res.text();
+  const data = (text ? JSON.parse(text) : null) as T;
   return { data, headers: res.headers };
 }
 
