@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web UI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  rust:
+    name: Server
+    needs: web
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      # The sentry-cli version Sentry Unity 4.8 bundles; the test drives it against the API.
+      SENTRY_CLI_VERSION: 3.6.2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch sentry-cli
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/sentry-cli" "https://github.com/getsentry/sentry-cli/releases/download/${SENTRY_CLI_VERSION}/sentry-cli-Linux-x86_64"
+          chmod +x "$RUNNER_TEMP/sentry-cli"
+          echo "SENTRY_CLI=$RUNNER_TEMP/sentry-cli" >> "$GITHUB_ENV"
+      - run: cargo build --locked
+      - run: cargo test --locked
