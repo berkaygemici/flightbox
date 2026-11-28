@@ -38,7 +38,9 @@ container: the engine Sentry itself uses, so a crash shows the same stack it wou
   and Unity's symbol servers: CFI stack walking, all threads, modules.
 - **Debug files** – `sentry-cli debug-files upload` (chunked, `--wait`); events that arrived
   before their symbols are reprocessed when the files come in.
-- **Releases** – `sentry-cli releases new / set-commits / finalize`, `deploys new`.
+- **Releases** – `sentry-cli releases new / set-commits / finalize`, `deploys new`, adoption per
+  release. **Suspect commits**: `set-commits --auto` from the build's git checkout sends each
+  commit's changed files, and an issue names the commits that touched the files its stack points at.
 - **Grouping** – Sentry's strategies (app/system variants, exception chains, threads, messages
   with parameterization, SDK fingerprints) with Sentry's own stack trace rules, applied with
   [ophio](https://github.com/getsentry/ophio). Issue states: resolved, resolved in a release or

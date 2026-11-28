@@ -3760,3 +3760,45 @@ a.erow:hover {
 .only-row .num-in {
   width: 72px;
 }
+
+/* ---- Suspect commits --------------------------------------------------------------------------- */
+
+.suspects {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.suspects .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.suspect {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  align-items: center;
+}
+.suspect .assignee {
+  grid-row: span 2;
+}
+.suspect .assignee.ext {
+  background: var(--hover);
+  color: var(--ink-3);
+}
+.suspect-msg {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.suspect-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

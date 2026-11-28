@@ -172,6 +172,7 @@ fn apply_fields(c: &Connection, release_id: i64, body: &Value) -> Result<(), Api
     }
     if let Some(commits) = body.get("commits").and_then(Value::as_array) {
         c.execute("DELETE FROM release_commits WHERE release_id = ?", [release_id])?;
+        c.execute("DELETE FROM release_commit_files WHERE release_id = ?", [release_id])?;
         for (i, cm) in commits.iter().enumerate() {
             let id = cm.get("id").and_then(Value::as_str).ok_or_else(|| ApiError::bad_request("commit without id"))?;
             c.execute(
@@ -187,10 +188,20 @@ fn apply_fields(c: &Connection, release_id: i64, body: &Value) -> Result<(), Api
                     cm.get("timestamp").and_then(Value::as_str),
                 ],
             )?;
+            // The files it changed: `patch_set: [{path, type: A|M|D}]` (sentry-cli src/utils/vcs.rs).
+            for f in cm.get("patch_set").and_then(Value::as_array).into_iter().flatten().take(1000) {
+                if let Some(path) = f.get("path").and_then(Value::as_str) {
+                    c.execute(
+                        "INSERT INTO release_commit_files (release_id, idx, path, type) VALUES (?, ?, ?, ?)",
+                        params![release_id, i as i64, path, f.get("type").and_then(Value::as_str)],
+                    )?;
+                }
+            }
         }
     } else if let Some(refs) = body.get("refs").and_then(Value::as_array) {
         // Head commits only: without a repository integration there is no history to fetch.
         c.execute("DELETE FROM release_commits WHERE release_id = ?", [release_id])?;
+        c.execute("DELETE FROM release_commit_files WHERE release_id = ?", [release_id])?;
         for (i, r) in refs.iter().enumerate() {
             if let Some(id) = r.get("commit").and_then(Value::as_str) {
                 c.execute(

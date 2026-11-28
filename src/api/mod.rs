@@ -4,6 +4,7 @@
 
 pub mod alert_rules;
 pub mod bootstrap;
+pub mod committers;
 pub mod difs;
 pub mod issues;
 pub mod projects;
@@ -38,6 +39,7 @@ pub fn router() -> Router<AppState> {
         .merge(users::router())
         .merge(views::router())
         .merge(unmerge::router())
+        .merge(committers::router())
         .merge(setup::router())
 }
 

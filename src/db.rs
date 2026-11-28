@@ -430,6 +430,16 @@ CREATE TABLE alert_metric_state (
     PRIMARY KEY (rule_id, key)
 ) WITHOUT ROWID;
 "#,
+    // v9: the files each release commit changed (sentry-cli's patch_set), for suspect commits.
+    r#"
+CREATE TABLE release_commit_files (
+    release_id INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+    idx INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    type TEXT
+);
+CREATE INDEX release_commit_files_by_commit ON release_commit_files (release_id, idx);
+"#,
 ];
 
 #[derive(Clone)]

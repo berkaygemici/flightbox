@@ -42,6 +42,7 @@ import { Empty, LevelMark, Loading, Menu, MenuItem, MenuLabel, MenuSep, Skeleton
 import { ActivityTab, AssignMenu, IssueLinks, PriorityMark, PriorityMenu, initials } from '../components/Collab';
 import { AttachmentViewer, attachmentKind, type AttachmentRef } from '../components/AttachmentViewer';
 import { MergedHashes, useIssueHashes } from '../components/MergedHashes';
+import { SuspectCommits } from '../components/SuspectCommits';
 
 const shortRel = (v: string | undefined | null) => (v ? v.split('@').pop() : '');
 
@@ -512,6 +513,8 @@ function EventView({ issue, feedback }: { issue: Issue; feedback: Feedback[] }) 
           </Tip>
         </div>
       </div>
+
+      <SuspectCommits eventId={event.eventID} />
 
       {event.errors?.length > 0 && (
         <div className="notice">

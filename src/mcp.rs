@@ -521,6 +521,22 @@ async fn call_text_tool(ctx: &Ctx<'_>, name: &str, args: &Value) -> Result<Strin
             let event = ctx.get(&format!("/api/0/organizations/{org}/issues/{iid}/events/{}/", enc(which))).await.ok();
             let all = args.get("all_frames").and_then(Value::as_bool).unwrap_or(false);
             let mut out = if name == "get_issue" { issue_text(&issue) } else { format!("# {} {}\n", issue["shortId"].as_str().unwrap_or(""), issue["title"].as_str().unwrap_or("")) };
+            // Suspect commits: commits in the release that changed the files the stack points at.
+            if let Some(eid) = event.as_ref().and_then(|e| e["eventID"].as_str())
+                && let Ok(sc) = ctx.get(&format!("/api/0/projects/{org}/{}/events/{eid}/committers/", event.as_ref().and_then(|e| e["projectSlug"].as_str()).or(issue["project"]["slug"].as_str()).unwrap_or(""))).await
+            {
+                for c in sc["committers"].as_array().into_iter().flatten().take(3) {
+                    for cm in c["commits"].as_array().into_iter().flatten().take(2) {
+                        out += &format!(
+                            "- Suspect commit: {} \"{}\" by {} (changed {})\n",
+                            cm["id"].as_str().unwrap_or("").chars().take(12).collect::<String>(),
+                            cm["message"].as_str().unwrap_or("").lines().next().unwrap_or(""),
+                            c["author"]["name"].as_str().or(c["author"]["email"].as_str()).unwrap_or("?"),
+                            cm["files"][0].as_str().unwrap_or("?"),
+                        );
+                    }
+                }
+            }
             match event {
                 Some(e) => out += &event_text(&e, all),
                 None => out += "\nNo stored event (it may have expired under the retention settings).\n",
