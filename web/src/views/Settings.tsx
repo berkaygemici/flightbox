@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, Bot, Check as CheckIcon, Copy, FileCode2, KeyRound, Plus, Shield, Trash2, UserPlus, Users, Webhook, type LucideIcon } from 'lucide-react';
+import { Bell, Bot, Check as CheckIcon, Filter, Copy, FileCode2, KeyRound, Plus, Shield, Trash2, UserPlus, Users, Webhook, type LucideIcon } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { type ReactNode, useEffect, useState } from 'react';
-import { api, type ApiToken, type ClientKey, type DebugFile, type Member, type ProjectDetail } from '../lib/api';
+import { api, type ApiToken, type ClientKey, type DebugFile, type Member, type Outcome, type ProjectDetail } from '../lib/api';
 import { ago, bytes } from '../lib/format';
 import { useCopy } from '../lib/hooks';
 import { useProject } from '../lib/project';
@@ -17,6 +17,7 @@ const TABS: { key: string; label: string; icon: LucideIcon }[] = [
   { key: 'keys', label: 'Client keys', icon: KeyRound },
   { key: 'alerts', label: 'Alerts', icon: Bell },
   { key: 'debug-files', label: 'Debug files', icon: FileCode2 },
+  { key: 'filters', label: 'Inbound filters', icon: Filter },
   { key: 'project', label: 'Data & privacy', icon: Shield },
   { key: 'mcp', label: 'AI assistants', icon: Bot },
   { key: 'members', label: 'Members', icon: Users },
@@ -68,6 +69,7 @@ export function Settings({ tab }: { tab: string }) {
           {current.key === 'keys' && <Keys />}
           {current.key === 'alerts' && <Alerts />}
           {current.key === 'debug-files' && <DebugFiles />}
+          {current.key === 'filters' && <InboundFilters />}
           {current.key === 'project' && <DataPrivacy />}
           {current.key === 'mcp' && <Mcp />}
           {current.key === 'members' && <Members />}
@@ -228,6 +230,62 @@ function DebugFiles() {
             </div>
           ))}
         </div>
+      )}
+    </>
+  );
+}
+
+// ---- Inbound filters ---------------------------------------------------------------------------
+
+function InboundFilters() {
+  const { api: p } = useProject();
+  const me = useMe();
+  const run = useRun();
+  const key = ['project-detail', p];
+  const q = useQuery({ queryKey: key, queryFn: () => api.get<ProjectDetail & { settings?: { inbound_filters?: { releases?: string[]; error_messages?: string[] } } }>(`${p}/`) });
+  const stats = useQuery({ queryKey: ['stats', p, '30d'], queryFn: () => api.get<Outcome[]>(`${p}/stats/?statsPeriod=30d`) });
+  const [releases, setReleases] = useState('');
+  const [messages, setMessages] = useState('');
+  useEffect(() => {
+    const f = q.data?.settings?.inbound_filters;
+    setReleases((f?.releases ?? []).join('\n'));
+    setMessages((f?.error_messages ?? []).join('\n'));
+  }, [q.data]);
+  const count = (reason: string) => (stats.data ?? []).filter((o) => o.outcome === 'filtered' && o.reason === reason).reduce((a, o) => a + o.quantity, 0);
+  const lines = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean);
+  return (
+    <>
+      <Intro title="Inbound filters">
+        Events matching a pattern are dropped on arrival: never processed, never stored, and they count against nothing. Patterns use <code>*</code> and <code>?</code> and ignore case, as Sentry's.
+      </Intro>
+      {q.data && (
+        <form
+          className="card set-card"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(() => api.put(`${p}/`, { settings: { inbound_filters: { releases: lines(releases), error_messages: lines(messages) } } }), 'Filters saved', key);
+          }}
+        >
+          <label className="field">
+            <span className="field-l">
+              Releases <span className="faint">· {count('release-version').toLocaleString()} filtered in 30 days</span>
+            </span>
+            <textarea className="input mono" rows={4} value={releases} onChange={(e) => setReleases(e.target.value)} placeholder={'my-game@0.37.*\n*-dev'} disabled={!me.user.isAdmin} />
+            <span className="field-hint">One per line: old builds you no longer support, internal builds.</span>
+          </label>
+          <label className="field">
+            <span className="field-l">
+              Error messages <span className="faint">· {count('error-message').toLocaleString()} filtered in 30 days</span>
+            </span>
+            <textarea className="input mono" rows={4} value={messages} onChange={(e) => setMessages(e.target.value)} placeholder={'*SocketException*\n*Dissonance did not connect*'} disabled={!me.user.isAdmin} />
+            <span className="field-hint">Matched against the log message and each exception as “Type: value”.</span>
+          </label>
+          {me.user.isAdmin && (
+            <div className="set-actions">
+              <button className="btn primary">Save filters</button>
+            </div>
+          )}
+        </form>
       )}
     </>
   );

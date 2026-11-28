@@ -1,5 +1,6 @@
 //! Event processing: everything that happens to an envelope after ingest accepted it.
 
+pub mod filters;
 pub mod issues;
 pub mod managed;
 pub mod native;
@@ -42,6 +43,8 @@ pub struct Report {
     pub feedback: usize,
     pub attachments: usize,
     pub dropped_items: Vec<String>,
+    /// Events an inbound filter dropped.
+    pub filtered: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -100,11 +103,19 @@ impl Processor {
                 .and_then(normalize_event_id)
                 .or(header_event_id.clone())
                 .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-            let saved = self
-                .process_event(project, &event_id, &mut event, &attachments, received_ms, trace_release.as_deref(), trace_env.as_deref())
-                .await?;
-            report.attachments += attachments.len();
-            report.events.push(saved);
+            // Inbound filters run first, on the event as sent, as Relay filters before processing:
+            // a dropped event costs no symbolication and stores nothing, its attachments included.
+            let filters = filters::InboundFilters::from_project_settings(&project.settings);
+            if let Some(reason) = (!filters.is_empty()).then(|| filters.check(&event, trace_release.as_deref())).flatten() {
+                self.record_outcome(project.id, received_ms, "error", "filtered", reason, 1).await?;
+                report.filtered += 1;
+            } else {
+                let saved = self
+                    .process_event(project, &event_id, &mut event, &attachments, received_ms, trace_release.as_deref(), trace_env.as_deref())
+                    .await?;
+                report.attachments += attachments.len();
+                report.events.push(saved);
+            }
         } else if !attachments.is_empty() {
             // Attachments sent on their own belong to the envelope's event.
             if let Some(eid) = &header_event_id {

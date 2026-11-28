@@ -172,7 +172,7 @@ async fn project_detail(State(app): State<AppState>, caller: Caller, Path((org, 
 }
 
 /// `PUT /projects/{org}/{project}/`: name, platform, retention, and the `settings` object
-/// (`spike_protection`, `scrubbing`). Unknown settings keys are refused.
+/// (`spike_protection`, `scrubbing`, `inbound_filters`). Unknown settings keys are refused.
 async fn update_project(
     State(app): State<AppState>,
     caller: Caller,
@@ -189,6 +189,9 @@ async fn update_project(
         let obj = s.as_object().ok_or_else(|| ApiError::bad_request("settings must be an object"))?;
         for (k, v) in obj {
             match k.as_str() {
+                "inbound_filters" => {
+                    settings[k] = crate::process::filters::validate(v).map_err(ApiError::bad_request)?;
+                }
                 "spike_protection" | "scrubbing" => {
                     settings[k] = v.clone();
                 }
