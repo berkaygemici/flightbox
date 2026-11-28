@@ -560,13 +560,13 @@ mod tests {
     fn migrates_and_creates_project() {
         let db = Db::open_in_memory().unwrap();
         let conn = db.lock();
-        let org = create_org(&conn, "sefik", "Sefik").unwrap();
+        let org = create_org(&conn, "studio", "Studio").unwrap();
         let p = create_project(&conn, org, "game", "Game", Some("unity")).unwrap();
         let (_, key) = create_key(&conn, p, "Default").unwrap();
         assert_eq!(key.len(), 32);
         let k = key_by_public_key(&conn, &key).unwrap().unwrap();
         assert_eq!(k.project_id, p);
-        let pr = project_by_slug(&conn, "sefik", "game").unwrap().unwrap();
+        let pr = project_by_slug(&conn, "studio", "game").unwrap().unwrap();
         assert_eq!(pr.id, p);
         assert_eq!(pr.event_retention_days, 90);
         assert!(key_by_public_key(&conn, "nope").unwrap().is_none());

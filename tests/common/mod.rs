@@ -68,7 +68,7 @@ impl TestApp {
         config.public_url = Some("http://flightbox.test".into());
         f(&mut config);
         let app = App::open(config).unwrap();
-        let out = flightbox::api::bootstrap::init(&app.db, "sefik-studios", "dude-trust-me", Some("dev@example.com"), Some("pw"), Some("http://flightbox.test")).unwrap();
+        let out = flightbox::api::bootstrap::init(&app.db, "studio", "my-game", Some("dev@example.com"), Some("pw"), Some("http://flightbox.test")).unwrap();
         let dsn = out["dsn"].as_str().unwrap();
         let public_key = dsn.split("://").nth(1).unwrap().split('@').next().unwrap().to_string();
         TestApp {

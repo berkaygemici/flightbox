@@ -123,7 +123,7 @@ pub fn base32_decode(s: &str) -> Option<i64> {
     Some(n)
 }
 
-/// `DUDE-TRUST-ME-1A` for project slug `dude-trust-me` and short id 42.
+/// `MY-GAME-1A` for project slug `my-game` and short id 42.
 pub fn short_id(project_slug: &str, n: i64) -> String {
     format!("{}-{}", project_slug.to_uppercase(), base32_encode(n))
 }
@@ -246,8 +246,8 @@ mod tests {
         assert_eq!(base32_encode(1), "1");
         assert_eq!(base32_encode(42), "1A");
         assert_eq!(base32_decode("1A"), Some(42));
-        assert_eq!(short_id("dude-trust-me", 20), "DUDE-TRUST-ME-M");
-        assert_eq!(parse_short_id("DUDE-TRUST-ME-1A"), Some(("dude-trust-me".into(), 42)));
+        assert_eq!(short_id("my-game", 20), "MY-GAME-M");
+        assert_eq!(parse_short_id("MY-GAME-1A"), Some(("my-game".into(), 42)));
         assert_eq!(base32_decode("1O"), Some(32));
     }
 

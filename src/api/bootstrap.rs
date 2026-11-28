@@ -89,12 +89,12 @@ mod tests {
     #[test]
     fn init_is_idempotent() {
         let db = Db::open_in_memory().unwrap();
-        let a = init(&db, "sefik-studios", "dude-trust-me", Some("a@b.c"), Some("pw"), Some("https://crash.example.com")).unwrap();
+        let a = init(&db, "studio", "my-game", Some("a@b.c"), Some("pw"), Some("https://crash.example.com")).unwrap();
         assert!(a["dsn"].as_str().unwrap().starts_with("https://"));
         assert!(a["dsn"].as_str().unwrap().ends_with("@crash.example.com/1"));
         assert!(a["user_token"].as_str().unwrap().starts_with("sntryu_"));
         assert!(a["org_token"].as_str().unwrap().starts_with("sntrys_"));
-        let b = init(&db, "sefik-studios", "dude-trust-me", Some("a@b.c"), None, Some("https://crash.example.com")).unwrap();
+        let b = init(&db, "studio", "my-game", Some("a@b.c"), None, Some("https://crash.example.com")).unwrap();
         assert_eq!(a["dsn"], b["dsn"]);
         assert!(b.get("user_token").is_none());
         let h: String = db.lock().query_row("SELECT password_hash FROM users", [], |r| r.get(0)).unwrap();

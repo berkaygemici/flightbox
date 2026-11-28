@@ -49,12 +49,12 @@ async fn login_session_and_csrf() {
     assert_eq!(me["user"]["isAdmin"], true);
 
     // A change through the cookie needs a same-site Origin.
-    let rules = "/api/0/projects/sefik-studios/dude-trust-me/";
+    let rules = "/api/0/projects/studio/my-game/";
     let (s, _) = with_cookie(&t, "PUT", rules, &cookie, Some("https://evil.example"), Some(json!({"name": "x"}))).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, _) = with_cookie(&t, "PUT", rules, &cookie, None, Some(json!({"name": "x"}))).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    let (s, v) = with_cookie(&t, "PUT", rules, &cookie, Some("http://flightbox.test"), Some(json!({"name": "Dude Trust Me"}))).await;
+    let (s, v) = with_cookie(&t, "PUT", rules, &cookie, Some("http://flightbox.test"), Some(json!({"name": "My Game"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 
     let (s, _) = with_cookie(&t, "POST", "/api/0/auth/logout/", &cookie, Some("http://flightbox.test"), None).await;
@@ -66,7 +66,7 @@ async fn login_session_and_csrf() {
 #[tokio::test]
 async fn members_and_scopes() {
     let t = TestApp::new();
-    let members = "/api/0/organizations/sefik-studios/members/";
+    let members = "/api/0/organizations/studio/members/";
     let (s, _) = t.api("POST", members, Some(json!({"email": "umut@example.com", "password": "short"}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let (s, m) = t.api("POST", members, Some(json!({"email": "Umut@Example.com", "password": "a long password"}))).await;
@@ -78,11 +78,11 @@ async fn members_and_scopes() {
     // A member can read and triage, not administer.
     let (_, cookie) = login(&t, "umut@example.com", "a long password").await;
     let cookie = cookie.unwrap();
-    let (s, _) = with_cookie(&t, "GET", "/api/0/projects/sefik-studios/dude-trust-me/issues/", &cookie, None, None).await;
+    let (s, _) = with_cookie(&t, "GET", "/api/0/projects/studio/my-game/issues/", &cookie, None, None).await;
     assert_eq!(s, StatusCode::OK);
     let (s, _) = with_cookie(&t, "POST", members, &cookie, Some("http://flightbox.test"), Some(json!({"email": "x@example.com"}))).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    let (s, _) = with_cookie(&t, "GET", "/api/0/projects/sefik-studios/dude-trust-me/keys/", &cookie, None, None).await;
+    let (s, _) = with_cookie(&t, "GET", "/api/0/projects/studio/my-game/keys/", &cookie, None, None).await;
     assert_eq!(s, StatusCode::OK, "members may read the DSN");
 
     // Personal tokens: only scopes the caller has; shown once; revocable.
@@ -100,7 +100,7 @@ async fn members_and_scopes() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 
     // Org token for the build machine carries the server URL.
-    let (s, v) = t.api("POST", "/api/0/organizations/sefik-studios/org-auth-tokens/", Some(json!({"name": "build"}))).await;
+    let (s, v) = t.api("POST", "/api/0/organizations/studio/org-auth-tokens/", Some(json!({"name": "build"}))).await;
     assert_eq!(s, StatusCode::CREATED);
     assert!(v["token"].as_str().unwrap().starts_with("sntrys_"));
 }

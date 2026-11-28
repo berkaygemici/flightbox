@@ -48,7 +48,7 @@ fn fresh(name: &str, id: Option<&str>) -> Vec<u8> {
     }
 }
 
-const RULES: &str = "/api/0/projects/sefik-studios/dude-trust-me/alert-rules/";
+const RULES: &str = "/api/0/projects/studio/my-game/alert-rules/";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn issue_alerts_reach_discord_and_are_throttled() {
@@ -67,7 +67,7 @@ async fn issue_alerts_reach_discord_and_are_throttled() {
 
     t.send_envelope(fresh("exception", None)).await;
     t.drain().await;
-    assert_eq!(titles(&inbox), vec!["**New issue** · Playtest errors | DUDE-TRUST-ME-1: System.InvalidOperationException: Inventory owner is missing"]);
+    assert_eq!(titles(&inbox), vec!["**New issue** · Playtest errors | MY-GAME-1: System.InvalidOperationException: Inventory owner is missing"]);
     let msg = inbox.lock().unwrap()[0].clone();
     let fields: Vec<String> = msg["embeds"][0]["fields"].as_array().unwrap().iter().map(|f| format!("{}={}", f["name"].as_str().unwrap(), f["value"].as_str().unwrap())).collect();
     assert_eq!(fields, vec!["Count=1", "Users=1", "Environment=playtest", "Release=crashlab@1.0.0"]);
@@ -104,7 +104,7 @@ async fn filters_and_crash_alerts() {
         .unwrap();
     assert_eq!(t.request(req).await.0, StatusCode::OK);
     t.drain().await;
-    assert_eq!(titles(&inbox), vec!["**Crash** · Demo crashes | DUDE-TRUST-ME-2: Out of memory"]);
+    assert_eq!(titles(&inbox), vec!["**Crash** · Demo crashes | MY-GAME-2: Out of memory"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

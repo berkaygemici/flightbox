@@ -111,14 +111,14 @@ mod tests {
         assert!(i.org.is_none());
         assert!(verify(&c, "sntryu_nope").unwrap().is_none());
 
-        let o = create_org_token(&c, "sefik-studios", "https://crash.example.com", "build").unwrap();
+        let o = create_org_token(&c, "studio", "https://crash.example.com", "build").unwrap();
         let parts: Vec<&str> = o.split('_').collect();
         assert_eq!(parts.len(), 3);
         let payload: serde_json::Value =
             serde_json::from_slice(&base64::engine::general_purpose::STANDARD.decode(parts[1]).unwrap()).unwrap();
         assert_eq!(payload["url"], "https://crash.example.com");
-        assert_eq!(payload["org"], "sefik-studios");
+        assert_eq!(payload["org"], "studio");
         assert_eq!(base64::engine::general_purpose::STANDARD_NO_PAD.decode(parts[2]).unwrap().len(), 32);
-        assert_eq!(verify(&c, &o).unwrap().unwrap().org.as_deref(), Some("sefik-studios"));
+        assert_eq!(verify(&c, &o).unwrap().unwrap().org.as_deref(), Some("studio"));
     }
 }

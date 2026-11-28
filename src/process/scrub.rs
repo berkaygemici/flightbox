@@ -254,7 +254,7 @@ mod tests {
 
     #[test]
     fn user_paths() {
-        assert_eq!(scrub_user_paths(r"C:\Users\Ahmet\AppData\LocalLow\Sefik\Game\Player.log"), r"C:\Users\[user]\AppData\LocalLow\Sefik\Game\Player.log");
+        assert_eq!(scrub_user_paths(r"C:\Users\Ahmet\AppData\LocalLow\Studio\Game\Player.log"), r"C:\Users\[user]\AppData\LocalLow\Studio\Game\Player.log");
         assert_eq!(scrub_user_paths("/Users/berkay/Library/Logs/x"), "/Users/[user]/Library/Logs/x");
         assert_eq!(scrub_user_paths("/home/ali/.config/unity3d"), "/home/[user]/.config/unity3d");
         assert_eq!(scrub_user_paths("C:/Users/Public/Documents"), "C:/Users/Public/Documents");

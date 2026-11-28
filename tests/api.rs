@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use common::{TestApp, envelope_event_id, fixture, fresh_fixture};
 use serde_json::{Value, json};
 
-const ISSUES: &str = "/api/0/projects/sefik-studios/dude-trust-me/issues/";
+const ISSUES: &str = "/api/0/projects/studio/my-game/issues/";
 
 async fn loaded() -> TestApp {
     let t = TestApp::new();
@@ -43,8 +43,8 @@ async fn list_and_search() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v.as_array().unwrap().len(), 5, "{v}");
     let first = &v[0];
-    assert!(first["shortId"].as_str().unwrap().starts_with("DUDE-TRUST-ME-"));
-    assert_eq!(first["project"]["slug"], "dude-trust-me");
+    assert!(first["shortId"].as_str().unwrap().starts_with("MY-GAME-"));
+    assert_eq!(first["project"]["slug"], "my-game");
     assert_eq!(first["stats"]["24h"].as_array().unwrap().len(), 24);
 
     let (_, v) = t.api("GET", &format!("{ISSUES}?query=NullReference"), None).await;
@@ -70,7 +70,7 @@ async fn list_and_search() {
 async fn resolve_and_regress_through_the_api() {
     let t = loaded().await;
     let id = t.query_i64("SELECT id FROM issues WHERE title LIKE 'System.InvalidOperationException%'");
-    let path = format!("/api/0/organizations/sefik-studios/issues/{id}/");
+    let path = format!("/api/0/organizations/studio/issues/{id}/");
     let (s, v) = t.api("PUT", &path, Some(json!({"status": "resolved"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["status"], "resolved");
@@ -91,7 +91,7 @@ async fn resolve_and_regress_through_the_api() {
 
     // Short ids work as issue ids.
     let short = t.api("GET", &path, None).await.1["shortId"].as_str().unwrap().to_string();
-    let (s, v) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{short}/"), None).await;
+    let (s, v) = t.api("GET", &format!("/api/0/organizations/studio/issues/{short}/"), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["id"], id.to_string());
 }
@@ -100,7 +100,7 @@ async fn resolve_and_regress_through_the_api() {
 async fn resolve_in_release_and_ignore() {
     let t = loaded().await;
     let id = t.query_i64("SELECT id FROM issues WHERE title LIKE 'System.NullReferenceException%'");
-    let path = format!("/api/0/organizations/sefik-studios/issues/{id}/");
+    let path = format!("/api/0/organizations/studio/issues/{id}/");
     let (_, v) = t.api("PUT", &path, Some(json!({"status": "resolved", "statusDetails": {"inNextRelease": true}}))).await;
     assert_eq!(v["statusDetails"]["inNextRelease"], true);
     // An event from the same release does not reopen it.
@@ -133,7 +133,7 @@ async fn merge_moves_events() {
     assert_eq!(v.as_array().unwrap().len(), 4);
     // The merged issue's id now answers with the parent.
     let child = if parent == a { b } else { a };
-    let (_, v) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{child}/"), None).await;
+    let (_, v) = t.api("GET", &format!("/api/0/organizations/studio/issues/{child}/"), None).await;
     assert_eq!(v["id"], parent.to_string());
 }
 
@@ -142,7 +142,7 @@ async fn event_detail_has_sentry_entries() {
     let t = loaded().await;
     let raw = fixture("crashlab-mac/exception.envelope");
     let eid = envelope_event_id(&raw);
-    let (s, v) = t.api("GET", &format!("/api/0/projects/sefik-studios/dude-trust-me/events/{eid}/"), None).await;
+    let (s, v) = t.api("GET", &format!("/api/0/projects/studio/my-game/events/{eid}/"), None).await;
     assert_eq!(s, StatusCode::OK);
     let exc = v["entries"].as_array().unwrap().iter().find(|e| e["type"] == "exception").unwrap();
     let frame = &exc["data"]["values"][0]["stacktrace"]["frames"][2];
@@ -152,52 +152,52 @@ async fn event_detail_has_sentry_entries() {
     assert!(v["tags"].as_array().unwrap().iter().any(|t| t["key"] == "os.name" && t["value"] == "macOS"));
 
     let issue = v["groupID"].as_str().unwrap().to_string();
-    let (_, latest) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{issue}/events/latest/"), None).await;
+    let (_, latest) = t.api("GET", &format!("/api/0/organizations/studio/issues/{issue}/events/latest/"), None).await;
     assert_eq!(latest["eventID"], eid);
-    let (_, tags) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{issue}/tags/"), None).await;
+    let (_, tags) = t.api("GET", &format!("/api/0/organizations/studio/issues/{issue}/tags/"), None).await;
     assert!(tags.as_array().unwrap().iter().any(|t| t["key"] == "environment" && t["topValues"][0]["value"] == "playtest"));
-    let (_, hashes) = t.api("GET", &format!("/api/0/organizations/sefik-studios/issues/{issue}/hashes/"), None).await;
+    let (_, hashes) = t.api("GET", &format!("/api/0/organizations/studio/issues/{issue}/hashes/"), None).await;
     assert!(!hashes.as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn release_health_from_sessions() {
     let t = loaded().await;
-    let (s, v) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/releases/crashlab@1.0.0/health/", None).await;
+    let (s, v) = t.api("GET", "/api/0/projects/studio/my-game/releases/crashlab@1.0.0/health/", None).await;
     assert_eq!(s, StatusCode::OK);
     // session-start (abnormal), caught's errored session, anr's crashed session.
     assert_eq!(v["sessions"], 3, "{v}");
     assert_eq!(v["crashed"], 1);
     assert_eq!(v["abnormal"], 1);
-    let (_, list) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/releases/", None).await;
+    let (_, list) = t.api("GET", "/api/0/projects/studio/my-game/releases/", None).await;
     assert_eq!(list[0]["projects"][0]["healthData"]["sessions"], 3);
 }
 
 #[tokio::test]
 async fn dsn_keys_and_rate_limit_settings() {
     let t = TestApp::new();
-    let (s, v) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/keys/", None).await;
+    let (s, v) = t.api("GET", "/api/0/projects/studio/my-game/keys/", None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(v[0]["dsn"]["public"].as_str().unwrap().contains("@flightbox.test/"));
     let kid = v[0]["id"].as_str().unwrap().to_string();
     let (s, v) = t
-        .api("PUT", &format!("/api/0/projects/sefik-studios/dude-trust-me/keys/{kid}/"), Some(json!({"rateLimit": {"count": 100, "window": 60}})))
+        .api("PUT", &format!("/api/0/projects/studio/my-game/keys/{kid}/"), Some(json!({"rateLimit": {"count": 100, "window": 60}})))
         .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["rateLimit"]["count"], 100);
     let (s, v) = t
-        .api("PUT", "/api/0/projects/sefik-studios/dude-trust-me/", Some(json!({"minidumpRetentionDays": 7, "settings": {"spike_protection": {"floor": 50}}})))
+        .api("PUT", "/api/0/projects/studio/my-game/", Some(json!({"minidumpRetentionDays": 7, "settings": {"spike_protection": {"floor": 50}}})))
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["minidumpRetentionDays"], 7);
-    let (s, _) = t.api("PUT", "/api/0/projects/sefik-studios/dude-trust-me/", Some(json!({"settings": {"nope": 1}}))).await;
+    let (s, _) = t.api("PUT", "/api/0/projects/studio/my-game/", Some(json!({"settings": {"nope": 1}}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
 async fn overview_and_events() {
     let t = loaded().await;
-    let (s, v) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/overview/?statsPeriod=24h&environment=playtest", None).await;
+    let (s, v) = t.api("GET", "/api/0/projects/studio/my-game/overview/?statsPeriod=24h&environment=playtest", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["newIssues"], 5);
     assert_eq!(v["unresolvedIssues"], 5);
@@ -205,9 +205,9 @@ async fn overview_and_events() {
     let total: i64 = v["events"].as_array().unwrap().iter().map(|p| p[1].as_i64().unwrap()).sum();
     assert_eq!(total, 5, "{v}");
     assert_eq!(v["releases"][0]["version"], "crashlab@1.0.0");
-    let (_, events) = t.api("GET", "/api/0/projects/sefik-studios/dude-trust-me/events/?limit=2", None).await;
+    let (_, events) = t.api("GET", "/api/0/projects/studio/my-game/events/?limit=2", None).await;
     assert_eq!(events.as_array().unwrap().len(), 2);
-    assert!(events[0]["shortId"].as_str().unwrap().starts_with("DUDE-TRUST-ME-"));
+    assert!(events[0]["shortId"].as_str().unwrap().starts_with("MY-GAME-"));
 }
 
 #[tokio::test]
@@ -216,7 +216,7 @@ async fn unknown_api_paths_are_json_404_and_others_serve_the_app() {
     let (s, v) = t.api("GET", "/api/0/nope/", None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert!(v["detail"].is_string(), "an API client gets JSON, not the web app");
-    let req = axum::http::Request::get("/sefik-studios/dude-trust-me/issues").body(axum::body::Body::empty()).unwrap();
+    let req = axum::http::Request::get("/studio/my-game/issues").body(axum::body::Body::empty()).unwrap();
     let (s, h, _) = t.request(req).await;
     // With the UI built (web/dist) this is index.html; without it, a 404 that says so.
     assert!(s == StatusCode::OK || s == StatusCode::NOT_FOUND);

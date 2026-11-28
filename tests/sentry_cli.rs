@@ -53,7 +53,7 @@ async fn game_build_commands_work_with_only_the_token_changed() {
     let url = serve(&t).await;
     let token = {
         let c = t.app.db.lock();
-        flightbox::api::tokens::create_org_token(&c, "sefik-studios", &url, "build").unwrap()
+        flightbox::api::tokens::create_org_token(&c, "studio", &url, "build").unwrap()
     };
     t.org_token = token.clone();
 
@@ -65,24 +65,24 @@ async fn game_build_commands_work_with_only_the_token_changed() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(format!("{}/crashlab-mac/Assembly-CSharp.pdb", common::FIXTURES), dir.join("Assembly-CSharp.pdb")).unwrap();
     std::fs::copy(format!("{}/crashlab-mac/Assembly-CSharp.dll", common::FIXTURES), dir.join("Assembly-CSharp.dll")).unwrap();
-    let up = run(&cli, &token, &["debug-files", "upload", "--org", "sefik-studios", "--project", "dude-trust-me", "--wait", dir.to_str().unwrap()]);
+    let up = run(&cli, &token, &["debug-files", "upload", "--org", "studio", "--project", "my-game", "--wait", dir.to_str().unwrap()]);
     assert!(up.contains("OK"), "{up}");
     assert_eq!(t.query_i64("SELECT COUNT(*) FROM difs WHERE file_format = 'portablepdb'"), 1);
     // Uploading again finds everything already there.
-    let again = run(&cli, &token, &["debug-files", "upload", "--org", "sefik-studios", "--project", "dude-trust-me", "--wait", dir.to_str().unwrap()]);
+    let again = run(&cli, &token, &["debug-files", "upload", "--org", "studio", "--project", "my-game", "--wait", dir.to_str().unwrap()]);
     assert!(again.contains("Nothing to upload") || again.contains("OK"), "{again}");
     std::fs::remove_dir_all(&dir).unwrap();
 
     // Releases as the game's PlayerBuilder.SentryReleaseCommands runs them.
-    let release = "Dude Trust Me@1.2.3+build.7";
-    run(&cli, &token, &["releases", "new", release, "--org", "sefik-studios", "--project", "dude-trust-me"]);
-    run(&cli, &token, &["releases", "set-commits", release, "--auto", "--org", "sefik-studios"]);
-    run(&cli, &token, &["releases", "finalize", release, "--org", "sefik-studios", "--project", "dude-trust-me"]);
-    run(&cli, &token, &["deploys", "new", "--release", release, "-e", "playtest", "--org", "sefik-studios"]);
-    let list = run(&cli, &token, &["releases", "list", "--org", "sefik-studios", "--project", "dude-trust-me"]);
+    let release = "My Game@1.2.3+build.7";
+    run(&cli, &token, &["releases", "new", release, "--org", "studio", "--project", "my-game"]);
+    run(&cli, &token, &["releases", "set-commits", release, "--auto", "--org", "studio"]);
+    run(&cli, &token, &["releases", "finalize", release, "--org", "studio", "--project", "my-game"]);
+    run(&cli, &token, &["deploys", "new", "--release", release, "-e", "playtest", "--org", "studio"]);
+    let list = run(&cli, &token, &["releases", "list", "--org", "studio", "--project", "my-game"]);
     assert!(list.contains(release), "{list}");
 
-    assert_eq!(t.query_i64("SELECT COUNT(*) FROM releases WHERE version = 'Dude Trust Me@1.2.3+build.7' AND date_released IS NOT NULL"), 1);
+    assert_eq!(t.query_i64("SELECT COUNT(*) FROM releases WHERE version = 'My Game@1.2.3+build.7' AND date_released IS NOT NULL"), 1);
     assert!(t.query_i64("SELECT COUNT(*) FROM release_commits") >= 1, "set-commits --auto sent the local git history");
     assert_eq!(t.query_i64("SELECT COUNT(*) FROM deploys WHERE environment = 'playtest'"), 1);
 }
