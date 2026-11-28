@@ -49,8 +49,11 @@ impl Config {
             capture_dir: env("FLIGHTBOX_CAPTURE_DIR").map(PathBuf::from),
             symbolicator,
             public_url: env("FLIGHTBOX_URL").map(|u| u.trim_end_matches('/').to_string()),
-            // Sentry's limits: 200 MB envelopes, 1 MB events (Relay `limits` defaults).
-            max_envelope_bytes: env("FLIGHTBOX_MAX_ENVELOPE_MB").and_then(|v| v.parse().ok()).unwrap_or(200) * 1024 * 1024,
+            // Relay allows 200 MB envelopes and 1 MB events (`relay-config/src/config.rs`). A
+            // decompressed upload is held in memory, so on a small box the default is 100 MB
+            // (the largest Unity minidump seen so far was 63 MB); FLIGHTBOX_MAX_ENVELOPE_MB
+            // raises it.
+            max_envelope_bytes: env("FLIGHTBOX_MAX_ENVELOPE_MB").and_then(|v| v.parse().ok()).unwrap_or(100) * 1024 * 1024,
             max_event_bytes: 1024 * 1024,
             data_dir,
         }

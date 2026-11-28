@@ -27,13 +27,20 @@ pub type AppState = Arc<App>;
 
 pub fn router(app: AppState) -> Router {
     let max = app.config.max_envelope_bytes;
+    // Bodies are read into memory; bounding how many large ones are in flight bounds memory.
+    // A crash wave (a bad patch on thousands of machines) queues instead of exhausting the box;
+    // crashpad and the SDKs retry.
+    let minidumps = Router::new()
+        .route("/api/{project_id}/minidump/", post(minidump_endpoint))
+        .route("/api/{project_id}/minidump", post(minidump_endpoint))
+        .layer(tower::limit::ConcurrencyLimitLayer::new(4));
     let ingest = Router::new()
         .route("/api/{project_id}/envelope/", post(envelope_endpoint))
         .route("/api/{project_id}/envelope", post(envelope_endpoint))
         .route("/api/{project_id}/store/", post(store_endpoint))
         .route("/api/{project_id}/store", post(store_endpoint))
-        .route("/api/{project_id}/minidump/", post(minidump_endpoint))
-        .route("/api/{project_id}/minidump", post(minidump_endpoint))
+        .layer(tower::limit::ConcurrencyLimitLayer::new(16))
+        .merge(minidumps)
         .route("/health", get(|| async { "ok" }));
     ingest
         .merge(crate::api::router())

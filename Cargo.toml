@@ -30,6 +30,7 @@ symbolic = { version = "13.9.0", features = ["ppdb", "debuginfo", "symcache", "d
 thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros", "serde"] }
 tokio = { version = "1.54.1", features = ["full"] }
+tower = { version = "0.5.3", features = ["limit"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
