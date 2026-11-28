@@ -3579,3 +3579,62 @@ a.erow:hover {
 .ilink-pop .btn {
   justify-self: end;
 }
+
+/* ---- Saved views ------------------------------------------------------------------------------- */
+
+.view-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.view-row .menu-item {
+  flex: 1;
+  min-width: 0;
+}
+.view-q {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.view-star,
+.view-del {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  color: var(--ink-4);
+}
+.view-star:hover,
+.view-del:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.view-star.on {
+  color: #e8a400;
+}
+.view-star.on svg {
+  fill: currentColor;
+}
+.view-del:hover {
+  color: var(--crash);
+}
+.view-save-q {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sunk);
+  overflow-wrap: anywhere;
+}
+.view-dialog {
+  width: min(440px, calc(100vw - 32px));
+}
+.view-form {
+  display: grid;
+  gap: 12px;
+}
+.view-form .btn {
+  justify-self: end;
+}

@@ -12,6 +12,7 @@ import { Sparkline } from '../components/charts';
 import { toast } from '../components/Toasts';
 import { Check, Empty, LevelMark, Menu, MenuItem, MenuLabel, MenuSep, Picker, Skeleton, Tabs, Ticker, Tip } from '../components/ui';
 import { AssignMenu, AssigneeAvatar, PriorityMark, PriorityMenu } from '../components/Collab';
+import { ViewsMenu, useSavedViews, type SavedView } from '../components/SavedViews';
 import { UserRound, Flag } from 'lucide-react';
 
 const TABS = [
@@ -24,7 +25,8 @@ const TABS = [
   { key: 'resolved', label: 'Resolved', q: 'is:resolved' },
   { key: 'all', label: 'All', q: '' },
 ] as const;
-type TabKey = (typeof TABS)[number]['key'];
+// Built-in tabs, or `view:<id>` for a saved view.
+type TabKey = (typeof TABS)[number]['key'] | `view:${string}`;
 
 export const PERIODS = [
   { value: '24h', label: 'Last 24 hours' },
@@ -75,7 +77,11 @@ export function Issues() {
   const period = query.get('statsPeriod') ?? '14d';
   const sort = query.get('sort') ?? 'date';
   const trend = period === '24h' ? '24h' : '14d';
-  const t = TABS.find((x) => x.key === tab) ?? TABS[0];
+  const { views, starred } = useSavedViews();
+  const activeView = tab.startsWith('view:') ? (views.find((v) => `view:${v.id}` === tab) ?? null) : null;
+  const t: { key: string; label: string; q: string } = activeView ? { key: tab, label: activeView.name, q: activeView.query } : (TABS.find((x) => x.key === tab) ?? TABS[0]);
+  const openView = (v: SavedView) =>
+    setQuery({ tab: `view:${v.id}`, query: null, sort: v.querySort === 'date' ? null : v.querySort, environment: v.environments[0] ?? null });
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cursor, setCursor] = useState(-1);
@@ -234,8 +240,15 @@ export function Issues() {
         <Tabs
           id="issues"
           value={tab}
-          onChange={(k) => setQuery({ tab: k === 'unresolved' ? null : k })}
-          items={TABS.map((x) => ({ key: x.key, label: x.label, count: x.key === 'unresolved' ? overview.data?.unresolvedIssues : undefined }))}
+          onChange={(k) => {
+            const v = starred.find((x) => `view:${x.id}` === k);
+            if (v) openView(v);
+            else setQuery({ tab: k === 'unresolved' ? null : k });
+          }}
+          items={[
+            ...TABS.map((x) => ({ key: x.key as TabKey, label: x.label, count: x.key === 'unresolved' ? overview.data?.unresolvedIssues : undefined })),
+            ...starred.map((v) => ({ key: `view:${v.id}` as TabKey, label: v.name })),
+          ]}
         />
         <form
           className="search"
@@ -263,6 +276,7 @@ export function Issues() {
           )}
         </form>
         <Picker label="Sort by" value={sort} options={SORTS} onChange={(v) => setQuery({ sort: v === 'date' ? null : v })} width={170} />
+        <ViewsMenu current={{ query: [t.q, search].filter(Boolean).join(' '), sort, environment: env }} active={activeView} onOpen={openView} />
       </div>
 
       <div className="itable" role="table">

@@ -23,12 +23,13 @@ export function Tip({ label, kbd, children, side = 'top' }: { label: ReactNode; 
 
 // ---- Menus ---------------------------------------------------------------------------------
 
-export function Menu({ trigger, children, align = 'end', width }: { trigger: ReactNode; children: ReactNode; align?: 'start' | 'end' | 'center'; width?: number }) {
+/** `noReturnFocus`: when an item opens a dialog, the menu must not pull focus back to its trigger. */
+export function Menu({ trigger, children, align = 'end', width, noReturnFocus }: { trigger: ReactNode; children: ReactNode; align?: 'start' | 'end' | 'center'; width?: number; noReturnFocus?: boolean }) {
   return (
     <DM.Root modal={false}>
       <DM.Trigger asChild>{trigger}</DM.Trigger>
       <DM.Portal>
-        <DM.Content className="menu" align={align} sideOffset={6} collisionPadding={8} style={width ? { width } : undefined}>
+        <DM.Content className="menu" align={align} sideOffset={6} collisionPadding={8} style={width ? { width } : undefined} onCloseAutoFocus={noReturnFocus ? (e) => e.preventDefault() : undefined}>
           {children}
         </DM.Content>
       </DM.Portal>

@@ -12,6 +12,7 @@ pub mod search;
 pub mod setup;
 pub mod tokens;
 pub mod users;
+pub mod views;
 
 use axum::Router;
 use axum::extract::FromRequestParts;
@@ -34,6 +35,7 @@ pub fn router() -> Router<AppState> {
         .merge(issues::router())
         .merge(alert_rules::router())
         .merge(users::router())
+        .merge(views::router())
         .merge(setup::router())
 }
 

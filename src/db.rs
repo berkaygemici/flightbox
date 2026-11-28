@@ -389,6 +389,30 @@ CREATE TABLE issue_links (
     UNIQUE (issue_id, url)
 );
 "#,
+    // v6: saved issue searches (Sentry's issue views) and each member's starred ones.
+    r#"
+CREATE TABLE saved_views (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    query TEXT NOT NULL,
+    query_sort TEXT NOT NULL,
+    projects TEXT NOT NULL,
+    all_projects INTEGER NOT NULL DEFAULT 0,
+    environments TEXT NOT NULL,
+    time_filters TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX saved_views_by_org ON saved_views (org_id);
+CREATE TABLE saved_view_stars (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    view_id INTEGER NOT NULL REFERENCES saved_views(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (user_id, view_id)
+) WITHOUT ROWID;
+"#,
 ];
 
 #[derive(Clone)]
