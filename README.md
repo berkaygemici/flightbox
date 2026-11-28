@@ -73,12 +73,18 @@ VS Code over [MCP](docs/mcp.md).
 ```sh
 cd deploy
 FLIGHTBOX_URL=https://crash.example.com docker compose up -d
-docker compose exec flightbox flightbox init \
-    --org my-studio --project my-game --email me@example.com --password 'a long password'
+docker compose logs flightbox | grep setup
 ```
 
-`init` prints the project's DSN, a personal API token and an organization token for build
-machines.
+The log shows a one-time link, `https://crash.example.com/setup?token=…`. Open it to create your
+account, your studio and your first game; flightbox then walks you through connecting the game:
+installing the Sentry Unity SDK, pasting the DSN, choosing what to collect (it writes the options
+script for you), uploading symbols, and it shows the first event the moment it arrives. More games
+are added from the project menu.
+
+Prefer the command line? `docker compose exec flightbox flightbox init --org my-studio
+--project my-game --email me@example.com --password '…'` does the same and prints the DSN and
+tokens.
 
 Memory, measured with this compose setup on a Ryzen 5 7430U box: idle, flightbox 9 MiB and
 Symbolicator 95 MiB; while processing a 60 MB Windows minidump (Unity player symbols fetched from

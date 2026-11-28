@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { BarChart3, Bug, Check, ChevronsUpDown, Gauge, LogOut, MessageSquareQuote, Rocket, Search, Settings, Keyboard } from 'lucide-react';
+import { BarChart3, Bug, Check, ChevronsUpDown, Gauge, LogOut, MessageSquareQuote, Plus, Rocket, Search, Settings, Keyboard } from 'lucide-react';
 import { motion } from 'motion/react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { api, type Overview } from '../lib/api';
@@ -72,6 +72,13 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [base]);
   useHotkeys({ '?': () => setHelp(true) });
 
+  // Until the first event arrives, the setup guide sits at the top of the sidebar.
+  const anyEvent = useQuery({
+    queryKey: ['first-event', apiBase],
+    queryFn: () => api.get<unknown[]>(`${apiBase}/events/?limit=1`),
+    refetchInterval: (q) => (q.state.data?.length ? false : 10_000),
+  });
+  const waiting = anyEvent.data !== undefined && anyEvent.data.length === 0;
   const initials = (me.user.name || me.user.email).slice(0, 1).toUpperCase();
   const unresolved = overview.data?.unresolvedIssues ?? 0;
 
@@ -104,6 +111,10 @@ export function Shell({ children }: { children: ReactNode }) {
               {p.name}
             </MenuItem>
           ))}
+          <MenuSep />
+          <MenuItem icon={<Plus size={15} />} onSelect={() => navigate('/new')}>
+            Add a game
+          </MenuItem>
         </Menu>
 
         <button className="side-search" onClick={() => setPalette(true)}>
@@ -113,6 +124,14 @@ export function Shell({ children }: { children: ReactNode }) {
         </button>
 
         <nav className="nav">
+          {(waiting || current === 'get-started') && (
+            <Link href={`${base}/get-started`} className={`nav-item nav-start ${current === 'get-started' ? 'on' : ''}`}>
+              {current === 'get-started' && <motion.span layoutId="nav-ind" className="nav-ind" transition={{ type: 'spring', stiffness: 520, damping: 42 }} />}
+              <Rocket size={16} strokeWidth={1.8} className="nav-ic" />
+              <span className="nav-label">Get started</span>
+              {waiting && <span className="nav-dot" />}
+            </Link>
+          )}
           {NAV.map((n) => {
             const on = current === n.key;
             const Icon = n.icon;

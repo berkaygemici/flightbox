@@ -97,6 +97,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       out.push({ id: 'search', group: 'Issues', label: <>Search issues for “{q.trim()}”</>, icon: <Search size={15} />, run: () => go(`${base}/issues?tab=all&query=${encodeURIComponent(q.trim())}`) });
     const pages = [
       { k: 'Overview', p: '', i: <Gauge size={15} /> },
+      { k: 'Setup guide (connect the game)', p: '/get-started', i: <Rocket size={15} /> },
       { k: 'Issues', p: '/issues', i: <Bug size={15} /> },
       { k: 'Crashes', p: '/issues?tab=crashes', i: <Bug size={15} /> },
       { k: 'Releases', p: '/releases', i: <Rocket size={15} /> },
@@ -111,6 +112,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       { k: 'API tokens', p: '/settings/tokens', i: <Settings size={15} /> },
     ];
     for (const pg of pages) if (!ql || pg.k.toLowerCase().includes(ql)) out.push({ id: `page-${pg.k}`, group: 'Go to', label: pg.k, icon: pg.i, run: () => go(base + pg.p) });
+    if (!ql || 'add a game new project'.includes(ql)) out.push({ id: 'new-game', group: 'Go to', label: 'Add a game', icon: <ArrowRight size={15} />, run: () => go('/new') });
     for (const p of me.projects)
       if (p.id !== project.id && (!ql || p.name.toLowerCase().includes(ql)))
         out.push({ id: `proj-${p.id}`, group: 'Projects', label: p.name, sub: p.organization.slug, icon: <ArrowRight size={15} />, run: () => go(`/${p.organization.slug}/${p.slug}`) });

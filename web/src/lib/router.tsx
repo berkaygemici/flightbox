@@ -4,8 +4,11 @@ import { type AnchorHTMLAttributes, type MouseEvent, forwardRef, useMemo, useSyn
 
 export type Route =
   | { name: 'login' }
+  | { name: 'setup' }
+  | { name: 'new-project' }
   | { name: 'home' }
   | { name: 'overview'; org: string; project: string }
+  | { name: 'get-started'; org: string; project: string }
   | { name: 'issues'; org: string; project: string }
   | { name: 'issue'; org: string; project: string; id: string; tab: string }
   | { name: 'releases'; org: string; project: string }
@@ -19,6 +22,8 @@ export function parseRoute(path: string): Route {
   const p = path.replace(/\/+$/, '').split('/').filter(Boolean).map(safeDecode);
   if (p.length === 0) return { name: 'home' };
   if (p[0] === 'login' && p.length === 1) return { name: 'login' };
+  if (p[0] === 'setup' && p.length === 1) return { name: 'setup' };
+  if (p[0] === 'new' && p.length === 1) return { name: 'new-project' };
   if (p.length === 1) return { name: 'notfound' };
   const [org, project, section, sub] = p;
   if (p.length === 2) return { name: 'overview', org, project };
@@ -31,6 +36,9 @@ export function parseRoute(path: string): Route {
       if (p.length === 3) return { name: 'releases', org, project };
       // A version may contain slashes once decoded; keep the rest whole.
       return { name: 'release', org, project, version: p.slice(3).join('/') };
+    case 'get-started':
+      if (p.length === 3) return { name: 'get-started', org, project };
+      break;
     case 'feedback':
       if (p.length === 3) return { name: 'feedback', org, project };
       break;

@@ -65,6 +65,18 @@ export function Overview() {
         </div>
       </header>
 
+      {d && total === 0 && d.unresolvedIssues === 0 && d.releases.length === 0 && (
+        <Link className="ov-start card" href={`${base}/get-started`}>
+          <span className="ov-start-t">
+            <strong>No events yet</strong>
+            <span className="faint">Connect the game: install the Sentry Unity SDK, paste the DSN, and the first crash shows up here.</span>
+          </span>
+          <span className="btn primary sm">
+            Set up the game <ArrowUpRight size={14} />
+          </span>
+        </Link>
+      )}
+
       <div className="kpis">
         <Kpi label="Events" icon={<Zap size={14} />} value={d ? sum(d.events) : null} href={`${base}/issues?tab=all${filters}`} spark={d?.events} />
         <Kpi label="Crashes" icon={<Flame size={14} />} tone={d && sum(d.crashes) > 0 ? 'crash' : undefined} value={d ? sum(d.crashes) : null} href={`${base}/issues?tab=crashes${filters}`} spark={d?.crashes} sparkTone="crash" />

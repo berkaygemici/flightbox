@@ -1,7 +1,8 @@
 import { ArrowRight } from 'lucide-react';
 import { motion } from 'motion/react';
+import { useQuery } from '@tanstack/react-query';
 import { type FormEvent, useState } from 'react';
-import { ApiError } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { navigate, useLocation } from '../lib/router';
 import { useSessionActions } from '../lib/session';
 import { Mark } from '../components/Logo';
@@ -14,6 +15,7 @@ export function Login() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [shake, setShake] = useState(0);
+  const setup = useQuery({ queryKey: ['setup-status'], queryFn: () => api.get<{ needed: boolean }>('/setup/'), staleTime: 30_000 });
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -74,6 +76,14 @@ export function Login() {
         <Mark size={44} animate />
         <h1>Sign in to flightbox</h1>
         <p className="faint">Crashes and errors from your Unity game.</p>
+        {setup.data?.needed && (
+          <div className="setup-note">
+            <p>
+              <b>This server has no account yet.</b> Open the setup link it printed when it started (<code>/setup?token=…</code>), e.g. with{' '}
+              <code>docker compose logs flightbox | grep setup</code>.
+            </p>
+          </div>
+        )}
         <motion.form
           key={shake}
           onSubmit={submit}

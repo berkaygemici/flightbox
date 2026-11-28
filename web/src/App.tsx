@@ -18,6 +18,9 @@ import { ReleaseDetail } from './views/ReleaseDetail';
 import { Feedback } from './views/Feedback';
 import { Usage } from './views/Usage';
 import { Settings } from './views/Settings';
+import { Setup } from './views/Setup';
+import { NewProject } from './views/NewProject';
+import { GetStarted } from './views/GetStarted';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -33,7 +36,8 @@ export function App() {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       queryClient.setQueryData(['session'], null);
-      if (location.pathname !== '/login') navigate(`/login?next=${encodeURIComponent(location.pathname + location.search)}`, { replace: true });
+      // The sign-in and first-run pages are reachable without a session.
+      if (location.pathname !== '/login' && location.pathname !== '/setup') navigate(`/login?next=${encodeURIComponent(location.pathname + location.search)}`, { replace: true });
     });
   }, []);
   return (
@@ -60,15 +64,17 @@ function Root() {
   const session = useSession();
 
   useEffect(() => {
-    if (route.name === 'login' || session.isLoading) return;
+    if (route.name === 'login' || route.name === 'setup' || session.isLoading) return;
     if (session.data === null) navigate(`/login?next=${encodeURIComponent(path + search)}`, { replace: true });
-    else if (route.name === 'home' && session.data?.projects.length) {
+    else if (route.name === 'home' && session.data) {
       const p = session.data.projects[0];
-      navigate(`/${p.organization.slug}/${p.slug}`, { replace: true });
+      // No game yet: start by adding one.
+      navigate(p ? `/${p.organization.slug}/${p.slug}` : '/new', { replace: true });
     }
   }, [route.name, session.data, session.isLoading, path, search]);
 
   if (route.name === 'login') return <Login />;
+  if (route.name === 'setup') return <Setup />;
   if (session.isError)
     return (
       <div className="boot">
@@ -77,12 +83,7 @@ function Root() {
     );
   if (!session.data) return <Boot />;
   if (!('org' in route)) {
-    if (route.name === 'home' && session.data.projects.length === 0)
-      return (
-        <div className="boot">
-          <Empty title="No projects yet">Create one with `flightbox init` on the server.</Empty>
-        </div>
-      );
+    if (route.name === 'new-project') return <NewProject />;
     if (route.name === 'home') return <Boot />;
     return <NotFound />;
   }
@@ -93,7 +94,7 @@ function ProjectRoot({ route }: { route: Extract<Route, { org: string }> }) {
   const session = useSession();
   const project = session.data?.projects.find((p) => p.organization.slug === route.org && p.slug === route.project);
   const ctx = useMemo(() => (project ? makeProjectCtx(project) : null), [project]);
-  if (!ctx) return <NotFound />;
+  if (!ctx) return <NoSuchProject org={route.org} project={route.project} />;
   // A view fades in when the section or the thing it shows changes; filters do not re-animate.
   const key = route.name === 'issue' ? `issue-${route.id}` : route.name === 'release' ? `release-${route.version}` : route.name;
   return (
@@ -111,6 +112,8 @@ function View({ route }: { route: Extract<Route, { org: string }> }) {
   switch (route.name) {
     case 'overview':
       return <Overview />;
+    case 'get-started':
+      return <GetStarted />;
     case 'issues':
       return <Issues />;
     case 'issue':
@@ -126,6 +129,39 @@ function View({ route }: { route: Extract<Route, { org: string }> }) {
     case 'settings':
       return <Settings tab={route.tab} />;
   }
+}
+
+/** A link to a game this account cannot see (an old bookmark, another server): offer the ones it can. */
+function NoSuchProject({ org, project }: { org: string; project: string }) {
+  const { data } = useSession();
+  const projects = data?.projects ?? [];
+  return (
+    <div className="boot">
+      <div className="nsp">
+        <Empty title={`No game “${org}/${project}” here`}>
+          {projects.length ? 'It may be on another server, or you may not have access. Your games:' : 'You have no games on this server yet.'}
+        </Empty>
+        <div className="nsp-list">
+          {projects.map((p) => (
+            <Link key={p.id} className="nsp-item" href={`/${p.organization.slug}/${p.slug}`}>
+              <span className="proj-glyph">{p.name.slice(0, 2).toUpperCase()}</span>
+              <span className="nsp-t">
+                <strong>{p.name}</strong>
+                <span className="faint">{p.organization.slug}</span>
+              </span>
+            </Link>
+          ))}
+          <Link className="nsp-item add" href="/new">
+            <span className="proj-glyph add">+</span>
+            <span className="nsp-t">
+              <strong>Add a game</strong>
+              <span className="faint">New DSN, issues and alerts</span>
+            </span>
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function NotFound() {
