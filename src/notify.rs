@@ -14,7 +14,11 @@
 //! {"type": "mattermost", "webhook_url": "https://chat.example.com/hooks/…"}
 //! {"type": "telegram",   "bot_token": "123:ABC…", "chat_id": "-100…"}
 //! {"type": "webhook",    "url": "https://example.com/flightbox", "secret": "…", "headers": {"X-Token": "…"}}
+//! {"type": "pagerduty",  "routing_key": "…", "severity": "default"}
+//! {"type": "email",      "to": ["oncall@example.com"]}
 //! ```
+//!
+//! Email is not HTTP: [`crate::mail`] sends it.
 
 use std::time::{Duration, Instant};
 
@@ -25,9 +29,12 @@ use sha2::Sha256;
 use crate::alerts::Alert;
 
 /// Channel ids, in the order the UI offers them.
-pub const CHANNELS: &[&str] = &["discord", "slack", "msteams", "googlechat", "mattermost", "telegram", "webhook"];
+pub const CHANNELS: &[&str] = &["email", "discord", "slack", "msteams", "googlechat", "mattermost", "telegram", "pagerduty", "webhook"];
 
 const TELEGRAM_API: &str = "https://api.telegram.org";
+/// PagerDuty Events API v2 (src/sentry/integrations/pagerduty/client.py).
+const PAGERDUTY_API: &str = "https://events.pagerduty.com/v2/enqueue";
+const PD_SEVERITIES: [&str; 5] = ["default", "critical", "error", "warning", "info"];
 
 /// Validates one action from the API and returns it normalized. A generic webhook without a
 /// secret gets a random one, so its requests can always be verified.
@@ -74,6 +81,38 @@ pub fn validate_action(a: &Value) -> Result<Value, String> {
             }
             Ok(json!({"type": ty, "url": url, "secret": secret, "headers": headers}))
         }
+        "pagerduty" => {
+            // An integration (routing) key of an "Events API v2" integration on a service.
+            let key = a.get("routing_key").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            if key.len() < 20 || key.len() > 64 || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err("pagerduty needs routing_key, the 32-character integration key of an Events API v2 integration".into());
+            }
+            let severity = a.get("severity").and_then(Value::as_str).unwrap_or("default");
+            if !PD_SEVERITIES.contains(&severity) {
+                return Err(format!("severity must be one of {}", PD_SEVERITIES.join(", ")));
+            }
+            Ok(json!({"type": ty, "routing_key": key, "severity": severity}))
+        }
+        "email" => {
+            let list: Vec<String> = match a.get("to") {
+                Some(Value::String(s)) => s.split([',', ';', '\n']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                Some(Value::Array(v)) => v.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+                _ => vec![],
+            };
+            if list.is_empty() {
+                return Err("email needs at least one address in to".into());
+            }
+            if list.len() > crate::mail::MAX_RECIPIENTS {
+                return Err(format!("at most {} addresses", crate::mail::MAX_RECIPIENTS));
+            }
+            if let Some(bad) = list.iter().find(|x| !crate::mail::valid_address(x)) {
+                return Err(format!("not an email address: {bad}"));
+            }
+            let mut list = list;
+            list.sort();
+            list.dedup();
+            Ok(json!({"type": ty, "to": list}))
+        }
         other => Err(format!("unknown action type {other}")),
     }
 }
@@ -83,6 +122,15 @@ pub fn validate_action(a: &Value) -> Result<Value, String> {
 pub fn target(action: &Value) -> String {
     let url = match action.get("type").and_then(Value::as_str) {
         Some("telegram") => return format!("Telegram chat {}", action.get("chat_id").and_then(Value::as_str).unwrap_or("?")),
+        // The routing key is a secret; its last four characters tell services apart.
+        Some("pagerduty") => {
+            let k = action.get("routing_key").and_then(Value::as_str).unwrap_or("");
+            return format!("PagerDuty …{}", &k[k.len().saturating_sub(4)..]);
+        }
+        Some("email") => {
+            let to: Vec<&str> = action.get("to").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            return to.join(", ");
+        }
         Some("webhook") => action.get("url"),
         _ => action.get("webhook_url"),
     };
@@ -131,6 +179,13 @@ pub fn build(action: &Value, a: &Alert) -> Result<Request, String> {
             json_request(&format!("{api}/bot{token}/sendMessage"), &telegram(a, chat))
         }
         "webhook" => webhook(action, a)?,
+        "pagerduty" => {
+            let key = action.get("routing_key").and_then(Value::as_str).ok_or("pagerduty has no routing_key")?;
+            let sev = action.get("severity").and_then(Value::as_str).unwrap_or("default");
+            let api = std::env::var("FLIGHTBOX_PAGERDUTY_API").unwrap_or_else(|_| PAGERDUTY_API.to_string());
+            json_request(&api, &pagerduty(a, key, sev))
+        }
+        "email" => return Err("email is sent over SMTP, not HTTP".into()),
         other => return Err(format!("unknown action type {other}")),
     })
 }
@@ -274,6 +329,61 @@ pub fn telegram(a: &Alert, chat_id: &str) -> Value {
 /// HMAC-SHA256 of the body with the action's secret, hex encoded: the `Sentry-Hook-Signature`
 /// Sentry's integration platform sends (src/sentry/sentry_apps/models/servicehook.py
 /// `build_signature`), so receivers written for Sentry webhooks verify flightbox's too.
+/// A PagerDuty Events API v2 trigger, as Sentry builds it
+/// (src/sentry/integrations/pagerduty/client.py, build_pagerduty_event_payload): severity from
+/// the event level unless the action fixes one, the issue's short id as `dedup_key` so repeats
+/// of one issue land on one incident, and a link back.
+pub fn pagerduty(a: &Alert, routing_key: &str, severity: &str) -> Value {
+    let ev = a.data.get("event");
+    let metric = a.data.get("metric_alert");
+    let level = ev.and_then(|e| e.get("level")).and_then(Value::as_str).unwrap_or("error");
+    let severity = match severity {
+        "default" if metric.is_some() => "critical",
+        "default" => match level {
+            "debug" | "info" => "info",
+            "warning" => "warning",
+            "fatal" => "critical",
+            _ => "error",
+        },
+        s => s,
+    };
+    let project = ev.or(metric).and_then(|e| e.get("project")).and_then(Value::as_str);
+    let dedup = match (ev.and_then(|e| e.get("short_id")).and_then(Value::as_str), metric) {
+        (Some(s), _) => s.to_string(),
+        (None, Some(m)) => format!(
+            "flightbox-metric-{}-{}-{}",
+            a.rule_id,
+            m.get("release").and_then(Value::as_str).unwrap_or(""),
+            m.get("environment").and_then(Value::as_str).unwrap_or("")
+        ),
+        _ => format!("flightbox-rule-{}-{}", a.rule_id, a.issue_id),
+    };
+    let mut details: Map<String, Value> = a.fields.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+    details.insert("rule".into(), Value::String(a.rule_name.clone()));
+    details.insert("reason".into(), Value::String(a.reason.clone()));
+    if let Some(e) = ev.or(metric) {
+        details.insert("data".into(), e.clone());
+    }
+    let mut body = json!({
+        "routing_key": routing_key,
+        "event_action": "trigger",
+        "dedup_key": dedup,
+        "payload": {
+            "summary": truncate(&format!("{}: {}", a.reason, a.title), 1024),
+            "severity": severity,
+            "source": if a.description.is_empty() { "<unknown>".to_string() } else { a.description.clone() },
+            "component": project,
+            "custom_details": details,
+        },
+        "client": "flightbox",
+    });
+    if let Some(u) = &a.url {
+        body["client_url"] = json!(u);
+        body["links"] = json!([{"href": u, "text": "View the issue in flightbox"}]);
+    }
+    body
+}
+
 pub fn sign(secret: &str, body: &[u8]) -> String {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key length");
     mac.update(body);

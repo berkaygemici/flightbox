@@ -329,9 +329,14 @@ pub async fn deliver(app: &App, a: &Alert, test: bool) -> anyhow::Result<Vec<(Va
     let mut out = Vec::new();
     for action in &a.actions {
         let channel = action.get("type").and_then(Value::as_str).unwrap_or("?").to_string();
-        let d = match crate::notify::build(action, a) {
-            Ok(req) => crate::notify::send(&app.processor.http, &req).await,
-            Err(e) => crate::notify::Delivery { status: None, error: Some(e), attempts: 0, duration_ms: 0 },
+        let d = if channel == "email" {
+            let to: Vec<String> = action.get("to").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+            crate::mail::send(app.config.smtp.as_ref(), &to, a).await
+        } else {
+            match crate::notify::build(action, a) {
+                Ok(req) => crate::notify::send(&app.processor.http, &req).await,
+                Err(e) => crate::notify::Delivery { status: None, error: Some(e), attempts: 0, duration_ms: 0 },
+            }
         };
         match &d.error {
             None => tracing::info!(rule = a.rule_id, channel, "alert delivered: {}", a.title),

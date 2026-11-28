@@ -17,6 +17,8 @@ interface Field {
   placeholder?: string;
   mono?: boolean;
   optional?: boolean;
+  /** A fixed set of values: shown as a select. */
+  options?: { value: string; label: string }[];
 }
 interface ChannelMeta {
   label: string;
@@ -26,6 +28,16 @@ interface ChannelMeta {
 }
 
 export const CHANNELS: Record<string, ChannelMeta> = {
+  email: {
+    label: 'Email',
+    color: '#e8590c',
+    fields: [{ key: 'to', label: 'To', placeholder: 'oncall@studio.com, lead@studio.com' }],
+    help: (
+      <>
+        One message per address, up to 20. The server sends it through <code>FLIGHTBOX_SMTP_URL</code>; use “Send test” to check it is set up.
+      </>
+    ),
+  },
   discord: {
     label: 'Discord',
     color: '#5865f2',
@@ -64,6 +76,30 @@ export const CHANNELS: Record<string, ChannelMeta> = {
       { key: 'chat_id', label: 'Chat id', placeholder: '-1001234567890', mono: true },
     ],
     help: <>Create a bot with @BotFather, add it to the group, and use the group’s chat id (it starts with -100 for supergroups).</>,
+  },
+  pagerduty: {
+    label: 'PagerDuty',
+    color: '#06ac38',
+    fields: [
+      { key: 'routing_key', label: 'Integration key', placeholder: '32 characters', mono: true },
+      {
+        key: 'severity',
+        label: 'Severity',
+        optional: true,
+        options: [
+          { value: 'default', label: 'From the event level (fatal → critical)' },
+          { value: 'critical', label: 'Critical' },
+          { value: 'error', label: 'Error' },
+          { value: 'warning', label: 'Warning' },
+          { value: 'info', label: 'Info' },
+        ],
+      },
+    ],
+    help: (
+      <>
+        On the PagerDuty service: Integrations → Add an integration → <b>Events API V2</b> → copy the Integration Key. Repeats of one issue go to one incident.
+      </>
+    ),
   },
   webhook: {
     label: 'Webhook',
@@ -155,7 +191,7 @@ export function Alerts() {
     <>
       <div className="set-intro">
         <h2>Alerts</h2>
-        <p>Get told when the game crashes, a new error shows up, or a fixed one comes back: in Discord, Slack, Teams, Google Chat, Mattermost, Telegram, or your own server. A rule fires at most once per issue in its interval.</p>
+        <p>Get told when the game crashes, a new error shows up, or a fixed one comes back: by email, in Discord, Slack, Teams, Google Chat, Mattermost or Telegram, as a PagerDuty incident, or on your own server. A rule fires at most once per issue in its interval.</p>
       </div>
       {q.isLoading && <Loading />}
       {q.data && q.data.length === 0 && !editing && (
@@ -340,7 +376,7 @@ function RuleForm({ rule, onDone }: { rule: AlertRule | null; onDone: () => void
     envs: rule?.filters?.environment?.join(', ') ?? '',
     interval: (rule as (AlertRule & { frequency_minutes?: number }) | null)?.frequency_minutes ?? 30,
   });
-  const [actions, setActions] = useState<Action[]>(() => (rule?.actions as Action[] | undefined)?.map((a) => ({ ...a })) ?? [{ type: 'discord', webhook_url: '' }]);
+  const [actions, setActions] = useState<Action[]>(() => (rule?.actions as Action[] | undefined)?.map((a) => ({ ...a })) ?? [{ type: 'email', to: '' }]);
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
   const setAction = (i: number, patch: Partial<Action>) => setActions((as) => as.map((a, k) => (k === i ? ({ ...a, ...patch } as Action) : a)));
@@ -424,14 +460,24 @@ function RuleForm({ rule, onDone }: { rule: AlertRule | null; onDone: () => void
                       {f.label}
                       {f.optional && <span className="faint"> (optional)</span>}
                     </span>
-                    <input
-                      className={`input ${f.mono ? 'mono' : ''}`}
-                      value={String(a[f.key] ?? '')}
-                      placeholder={f.placeholder}
-                      onChange={(e) => setAction(i, { [f.key]: e.target.value })}
-                      required={!f.optional}
-                      spellCheck={false}
-                    />
+                    {f.options ? (
+                      <select className="input" value={String(a[f.key] ?? f.options[0].value)} onChange={(e) => setAction(i, { [f.key]: e.target.value })}>
+                        {f.options.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        className={`input ${f.mono ? 'mono' : ''}`}
+                        value={Array.isArray(a[f.key]) ? (a[f.key] as string[]).join(', ') : String(a[f.key] ?? '')}
+                        placeholder={f.placeholder}
+                        onChange={(e) => setAction(i, { [f.key]: e.target.value })}
+                        required={!f.optional}
+                        spellCheck={false}
+                      />
+                    )}
                   </label>
                 ))}
                 {a.type === 'webhook' && <Headers value={a.headers ?? {}} onChange={(h) => setAction(i, { headers: h })} />}

@@ -25,6 +25,16 @@ pub struct Config {
     pub public_url: Option<String>,
     pub max_envelope_bytes: usize,
     pub max_event_bytes: usize,
+    /// Outgoing mail for email alerts: `FLIGHTBOX_SMTP_URL` (`smtps://user:pass@host:465`,
+    /// `smtp://user:pass@host:587?tls=required`, or `smtp://host:25` on a trusted network) and
+    /// `FLIGHTBOX_SMTP_FROM` (`flightbox <alerts@example.com>`).
+    pub smtp: Option<SmtpConfig>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SmtpConfig {
+    pub url: String,
+    pub from: String,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -55,6 +65,10 @@ impl Config {
             // raises it.
             max_envelope_bytes: env("FLIGHTBOX_MAX_ENVELOPE_MB").and_then(|v| v.parse().ok()).unwrap_or(100) * 1024 * 1024,
             max_event_bytes: 1024 * 1024,
+            smtp: env("FLIGHTBOX_SMTP_URL").map(|url| SmtpConfig {
+                url,
+                from: env("FLIGHTBOX_SMTP_FROM").unwrap_or_else(|| "flightbox <flightbox@localhost>".into()),
+            }),
             data_dir,
         }
     }
@@ -68,6 +82,7 @@ impl Config {
             public_url: None,
             max_envelope_bytes: 200 * 1024 * 1024,
             max_event_bytes: 1024 * 1024,
+            smtp: None,
         }
     }
 }

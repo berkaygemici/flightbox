@@ -44,9 +44,9 @@ container: the engine Sentry itself uses, so a crash shows the same stack it wou
   [ophio](https://github.com/getsentry/ophio). Issue states: resolved, resolved in a release or
   the next release, ignored until a time / count / user count / escalation, regressions, merges.
 - **Release health** – sessions, crash-free sessions and users per release and environment.
-- **Alerts** – new issue, regression, crash, frequency, crash-free drop; delivered to Discord,
-  Slack, Microsoft Teams, Google Chat, Mattermost, Telegram, or your own server as a signed
-  webhook in Sentry's format, with a delivery log and test sends ([docs/alerts.md](docs/alerts.md)).
+- **Alerts** – new issue, regression, crash, frequency, crash-free drop; delivered by email, to
+  Discord, Slack, Microsoft Teams, Google Chat, Mattermost, Telegram, PagerDuty, or your own
+  server as a signed webhook in Sentry's format, with a delivery log and test sends ([docs/alerts.md](docs/alerts.md)).
 - **AI assistants (MCP)** – an MCP server at `/mcp` (and `flightbox mcp` over stdio): Claude
   Code, Cursor, VS Code and other clients can search issues, read stack traces with file and line,
   check release health and resolve issues ([docs/mcp.md](docs/mcp.md)).
@@ -62,7 +62,7 @@ container: the engine Sentry itself uses, so a crash shows the same stack it wou
 | ![Overview](docs/screenshots/overview.jpg) | ![A C# exception with file and line](docs/screenshots/issue-csharp.jpg) |
 | **Overview**: events and crashes over time, release health, what needs attention | **A C# exception**: Mono IL offsets resolved to `File.cs:line` with the build's Portable PDB |
 | ![A native crash](docs/screenshots/issue-native.jpg) | ![Alerts](docs/screenshots/alerts.jpg) |
-| **A Windows native crash** from crashpad, symbolicated with Unity's and Microsoft's symbol servers | **Alerts** to Discord, Slack, Teams, Google Chat, Mattermost, Telegram or a signed webhook |
+| **A Windows native crash** from crashpad, symbolicated with Unity's and Microsoft's symbol servers | **Alerts** by email, to Discord, Slack, Teams, Google Chat, Mattermost, Telegram, PagerDuty or a signed webhook |
 
 The web UI is built into the binary: live issue list, keyboard shortcuts (`?`), a command palette
 (`⌘K`), bulk resolve with undo, and **Settings → AI assistants** to connect Claude Code, Cursor or

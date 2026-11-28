@@ -23,12 +23,14 @@ and fires at most once per issue and condition every `frequency_minutes` (defaul
 
 | Channel | Action | Where to get it |
 |---|---|---|
+| Email | `{"type": "email", "to": ["oncall@example.com"]}` | Needs `FLIGHTBOX_SMTP_URL` on the server (below) |
 | Discord | `{"type": "discord", "webhook_url": "…"}` | Channel settings → Integrations → Webhooks |
 | Slack | `{"type": "slack", "webhook_url": "…"}` | A Slack app with Incoming Webhooks |
 | Microsoft Teams | `{"type": "msteams", "webhook_url": "…"}` | Channel → Workflows → "Post to a channel when a webhook request is received" |
 | Google Chat | `{"type": "googlechat", "webhook_url": "…"}` | Space → Apps & integrations → Webhooks |
 | Mattermost | `{"type": "mattermost", "webhook_url": "…"}` | Integrations → Incoming Webhooks (Rocket.Chat's Slack-compatible hooks work too) |
 | Telegram | `{"type": "telegram", "bot_token": "…", "chat_id": "…"}` | A bot from @BotFather, added to the group |
+| PagerDuty | `{"type": "pagerduty", "routing_key": "…", "severity": "default"}` | Service → Integrations → Events API V2 → Integration Key |
 | Your server | `{"type": "webhook", "url": "…", "secret": "…", "headers": {…}}` | See below |
 
 A rule can send to several places. **Test** in the UI (or `POST …/alert-rules/<id>/test/`) sends
@@ -36,6 +38,26 @@ a sample to each and reports what every destination answered. Every delivery, re
 kept in the rule's log (`GET …/alert-rules/<id>/deliveries/`, last 50): channel, host, HTTP
 status, error and number of attempts. Network errors, `429` and `5xx` are retried up to three
 times, honouring `Retry-After`.
+
+## Email
+
+Set the SMTP server once, in the environment:
+
+```sh
+FLIGHTBOX_SMTP_URL=smtps://user:password@smtp.example.com:465        # TLS
+FLIGHTBOX_SMTP_URL=smtp://user:password@smtp.example.com:587?tls=required   # STARTTLS
+FLIGHTBOX_SMTP_FROM="flightbox <alerts@example.com>"
+```
+
+Each address gets its own message (plain text and HTML) with the issue, where it happened, its
+counts and a link. Up to 20 addresses per action.
+
+## PagerDuty
+
+The trigger has the shape Sentry's PagerDuty integration sends: severity from the event level
+(`fatal` → critical, `error` → error, `warning` → warning, `info`/`debug` → info) unless the
+action fixes one, and the issue's short id as `dedup_key`, so repeats of one issue add to one
+incident instead of opening new ones. Crash-free rate alerts are critical.
 
 ## Webhooks to your own server
 
