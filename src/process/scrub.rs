@@ -73,6 +73,17 @@ static USER_PATH: LazyLock<Regex> = LazyLock::new(|| {
 });
 static IPV4: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b").unwrap());
+/// IPv4 addresses in free text, except dotted versions: `Version=1.0.0.0` in .NET assembly names
+/// and "version 2.0.1.7".
+fn replace_ips(s: &str) -> std::borrow::Cow<'_, str> {
+    IPV4.replace_all(s, |c: &regex::Captures| {
+        let m = c.get(0).unwrap();
+        let before = s[..m.start()].to_ascii_lowercase();
+        let before = before.trim_end_matches([' ', '=', ':', 'v']);
+        if before.ends_with("version") { m.as_str().to_string() } else { "[ip]".to_string() }
+    })
+}
+
 static CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:\d[ -]?){12,18}\d\b").unwrap());
 
 /// Home directory names that are not people.
@@ -200,28 +211,40 @@ pub fn scrub_event(event: &mut Value, cfg: &ScrubConfig) {
     }
     if cfg.ip {
         // IPs inside free text (log messages, breadcrumbs).
-        scrub_ips(event, 0);
+        scrub_ips(event, 0, false);
     }
 }
 
-fn scrub_ips(v: &mut Value, depth: usize) {
+/// `bare`: also a string that is nothing but an address (inside frame vars, where no version
+/// string is expected).
+fn scrub_ips(v: &mut Value, depth: usize, bare: bool) {
     if depth > 64 {
         return;
     }
     match v {
         Value::String(s) if IPV4.is_match(s) => {
             // Version strings like 1.2.3.4 look like IPs; only scrub in prose-like strings.
-            if s.contains(' ') || s.contains('/') || s.contains(':') {
-                *s = IPV4.replace_all(s, "[ip]").into_owned();
+            if bare || s.contains(' ') || s.contains('/') || s.contains(':') {
+                *s = replace_ips(s).into_owned();
             }
         }
-        Value::Array(a) => a.iter_mut().for_each(|x| scrub_ips(x, depth + 1)),
+        Value::Array(a) => a.iter_mut().for_each(|x| scrub_ips(x, depth + 1, bare)),
         Value::Object(o) => {
             for (k, x) in o.iter_mut() {
-                if matches!(k.as_str(), "debug_meta" | "release" | "sdk" | "modules" | "version" | "build") {
-                    continue;
+                match k.as_str() {
+                    "debug_meta" | "release" | "sdk" | "modules" | "version" | "build" => {}
+                    // Stack frames: only `vars` is personal data in Relay's schema; package,
+                    // function, module and paths are code (relay-event-schema
+                    // src/protocol/stacktrace.rs, no `pii` attribute on them).
+                    "frames" => {
+                        for f in x.as_array_mut().into_iter().flatten() {
+                            if let Some(vars) = f.get_mut("vars") {
+                                scrub_ips(vars, depth + 2, true);
+                            }
+                        }
+                    }
+                    _ => scrub_ips(x, depth + 1, bare),
                 }
-                scrub_ips(x, depth + 1);
             }
         }
         _ => {}
@@ -242,7 +265,7 @@ pub fn scrub_text_attachment(name: &str, content_type: Option<&str>, data: &[u8]
     let text = std::str::from_utf8(data).ok()?;
     let mut out = if cfg.user_paths { scrub_user_paths(text).into_owned() } else { text.to_string() };
     if cfg.ip {
-        out = IPV4.replace_all(&out, "[ip]").into_owned();
+        out = replace_ips(&out).into_owned();
     }
     (out != text).then(|| out.into_bytes())
 }
@@ -287,6 +310,33 @@ mod tests {
         assert_eq!(ev["exception"]["values"][0]["stacktrace"]["frames"][0]["function"], "Update");
         assert_eq!(ev["debug_meta"]["images"][0]["code_file"], "C:\\Users\\[user]\\Desktop\\Game\\UnityPlayer.dll");
         assert_eq!(ev["release"], "game@1.2.3.4");
+    }
+
+    /// SEF-270: a Mono frame's package is "Assembly-CSharp, Version=0.0.0.0, Culture=neutral,
+    /// PublicKeyToken=null" and must stay as it is; real IPs in the same event still go.
+    #[test]
+    fn assembly_versions_are_not_ips() {
+        let package = "Assembly-CSharp, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
+        let mut ev = json!({
+            "exception": {"values": [{
+                "type": "System.IO.FileNotFoundException",
+                "value": "Could not load file or assembly 'Dissonance, Version=1.2.3.4, Culture=neutral' from 10.0.0.5",
+                "stacktrace": {"frames": [{"package": package, "function": "Inventory.NullRef", "module": "Inventory", "vars": {"host": "192.168.1.20"}}]},
+            }]},
+            "threads": {"values": [{"stacktrace": {"frames": [{"package": "UnityEngine.CoreModule, Version=0.0.0.0, Culture=neutral"}]}}]},
+            "logentry": {"formatted": "client 85.10.1.2 on version 2.0.1.7"},
+        });
+        scrub_event(&mut ev, &ScrubConfig::default());
+        let x = &ev["exception"]["values"][0];
+        assert_eq!(x["stacktrace"]["frames"][0]["package"], package);
+        assert_eq!(x["stacktrace"]["frames"][0]["vars"]["host"], "[ip]", "frame vars are PII in Relay");
+        assert_eq!(x["value"], "Could not load file or assembly 'Dissonance, Version=1.2.3.4, Culture=neutral' from [ip]");
+        assert_eq!(ev["threads"]["values"][0]["stacktrace"]["frames"][0]["package"], "UnityEngine.CoreModule, Version=0.0.0.0, Culture=neutral");
+        assert_eq!(ev["logentry"]["formatted"], "client [ip] on version 2.0.1.7");
+        // Player.log lines the same way.
+        let log = b"Loading Assembly-CSharp, Version=0.0.0.0, Culture=neutral\nconnect 10.1.2.3:7777\n";
+        let out = scrub_text_attachment("Player.log", Some("text/plain"), log, &ScrubConfig::default()).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "Loading Assembly-CSharp, Version=0.0.0.0, Culture=neutral\nconnect [ip]:7777\n");
     }
 
     #[test]
