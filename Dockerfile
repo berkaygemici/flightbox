@@ -25,6 +25,7 @@ USER flightbox
 ENV FLIGHTBOX_DATA=/data FLIGHTBOX_LISTEN=0.0.0.0:8899
 EXPOSE 8899
 VOLUME /data
-HEALTHCHECK --interval=30s --timeout=5s CMD ["/bin/sh", "-c", "exec 3<>/dev/tcp/127.0.0.1/8899 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3"]
+# bash, not sh: /dev/tcp is a bash feature, and Debian's sh (dash) reported the service unhealthy forever.
+HEALTHCHECK --interval=30s --timeout=5s CMD ["/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8899 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3"]
 ENTRYPOINT ["flightbox"]
 CMD ["serve"]
